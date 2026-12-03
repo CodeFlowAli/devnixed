@@ -73,8 +73,10 @@ import {
   ManageSubscriptionModal,
   OwnerAccessModal,
   SchoolFormModal,
+  SubscriptionPlanFormModal,
 } from './SuperAdminModals';
 import { SecurityAuditBackupView } from './SchoolAdvancedModules';
+import type { SubscriptionPlanConfig } from '../../types';
 
 interface SuperAdminDashboardProps {
   activeModule: SuperAdminModuleId;
@@ -107,7 +109,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   // Filters & search
   const [schoolQuery, setSchoolQuery] = useState('');
   const [schoolStatusFilter, setSchoolStatusFilter] = useState<
-    'All' | 'Pending' | 'Approved' | 'Active' | 'Inactive' | 'Suspended' | 'Expired' | 'Trial'
+    'All' | 'Pending' | 'Approved' | 'Active' | 'Inactive' | 'Suspended' | 'Expired' | 'Rejected' | 'Trial'
   >('All');
   const [subFilter, setSubFilter] = useState<'All' | 'Expiring' | 'Overdue' | 'Active'>('All');
   const [ownerQuery, setOwnerQuery] = useState('');
@@ -115,6 +117,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [blogFilter, setBlogFilter] = useState<'All' | 'Published' | 'Draft'>('All');
   const [enquiryFilter, setEnquiryFilter] = useState<'All' | 'New' | 'Demo Scheduled' | 'Converted'>('All');
+  const [runningReminders, setRunningReminders] = useState(false);
 
   // Modals
   const [schoolModalState, setSchoolModalState] = useState<{
@@ -122,6 +125,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     editing: SchoolTenant | null;
   }>({ open: false, editing: null });
   const [subModalSchoolId, setSubModalSchoolId] = useState<string | null>(null);
+  const [planModalState, setPlanModalState] = useState<{
+    open: boolean;
+    editing: SubscriptionPlanConfig | null;
+  }>({ open: false, editing: null });
   const [ownerModalState, setOwnerModalState] = useState<{
     open: boolean;
     editing: PortalAccount | null;
@@ -168,18 +175,28 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   }, [store.schools, store.clientReviews, store.blogPosts, store.demoEnquiries]);
 
   const ownerAccounts = useMemo(
-    () => store.accounts.filter((a) => a.role === 'School Admin'),
+    () =>
+      store.accounts.filter((a) =>
+        ['School Admin', 'School Owner', 'School Partner'].includes(a.role)
+      ),
     [store.accounts]
   );
 
   const filteredSchools = useMemo(() => {
     const q = schoolQuery.trim().toLowerCase();
     return store.schools.filter((s) => {
+      const ownerMatch =
+        (s.owners || []).some(
+          (o) =>
+            o.fullName.toLowerCase().includes(q) || o.email.toLowerCase().includes(q)
+        );
       const matchQ =
         !q ||
         s.name.toLowerCase().includes(q) ||
         s.city.toLowerCase().includes(q) ||
-        s.adminName.toLowerCase().includes(q);
+        s.adminName.toLowerCase().includes(q) ||
+        s.ownerEmail.toLowerCase().includes(q) ||
+        ownerMatch;
       const currentStatus = getEffectiveSubscriptionStatus(s);
       const matchStatus =
         schoolStatusFilter === 'All' ||
@@ -189,6 +206,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         (schoolStatusFilter === 'Inactive' && currentStatus === 'inactive') ||
         (schoolStatusFilter === 'Suspended' && currentStatus === 'suspended') ||
         (schoolStatusFilter === 'Expired' && currentStatus === 'expired') ||
+        (schoolStatusFilter === 'Rejected' && currentStatus === 'rejected') ||
         (schoolStatusFilter === 'Trial' && s.status === 'Trial');
       return matchQ && matchStatus;
     });
@@ -203,6 +221,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       Inactive: 0,
       Suspended: 0,
       Expired: 0,
+      Rejected: 0,
       Trial: 0,
     };
     store.schools.forEach((school) => {
@@ -213,6 +232,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       if (status === 'inactive') counts.Inactive += 1;
       if (status === 'suspended') counts.Suspended += 1;
       if (status === 'expired') counts.Expired += 1;
+      if (status === 'rejected') counts.Rejected += 1;
       if (school.status === 'Trial') counts.Trial += 1;
     });
     return counts;
@@ -785,15 +805,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 className="w-full rounded-xl border border-[#D8E0EC] py-2 pl-10 pr-3.5 text-sm text-[#12151C] focus:border-[#0077F5] focus:outline-none"
               />
             </div>
-            <div className="flex items-center gap-1 rounded-xl bg-[#F6F8FC] p-1">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[#F6F8FC] p-1">
               {(
-                ['All', 'Pending', 'Approved', 'Active', 'Inactive', 'Suspended', 'Expired', 'Trial'] as const
+                ['All', 'Pending', 'Approved', 'Active', 'Inactive', 'Suspended', 'Expired', 'Rejected', 'Trial'] as const
               ).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setSchoolStatusFilter(tab)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                     schoolStatusFilter === tab
                       ? 'bg-[#12151C] text-white'
                       : 'text-[#475569] hover:text-[#12151C]'
@@ -809,10 +829,10 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#E5EAF2] bg-[#F6F8FC] text-xs text-[#475569]">
                 <tr>
-                  <th className="px-5 py-3.5 font-semibold">School & City</th>
-                  <th className="px-4 py-3.5 font-semibold">Owner</th>
-                  <th className="px-4 py-3.5 font-semibold">Plan, Pricing & Dates</th>
-                  <th className="px-4 py-3.5 font-semibold">Usage / Limits</th>
+                  <th className="px-5 py-3.5 font-semibold">School &amp; Registration</th>
+                  <th className="px-4 py-3.5 font-semibold">Owners &amp; Partners</th>
+                  <th className="px-4 py-3.5 font-semibold">Plan, Pricing &amp; Dates</th>
+                  <th className="px-4 py-3.5 font-semibold">Usage / Monthly Quota</th>
                   <th className="px-4 py-3.5 font-semibold">Status</th>
                   <th className="px-5 py-3.5 font-semibold text-right">Actions</th>
                 </tr>
@@ -824,6 +844,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     100,
                     Math.round((sch.studentsCount / Math.max(1, sch.maxStudents)) * 100)
                   );
+                  const ownersList = sch.owners && sch.owners.length > 0 ? sch.owners : [];
                   return (
                     <tr key={sch.id} className="hover:bg-[#F8FAFC] transition-colors">
                       <td className="px-5 py-4">
@@ -831,11 +852,38 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         <p className="text-xs text-[#64748B]">
                           {sch.city} · {sch.teachersCount} teachers
                         </p>
+                        {sch.createdAt && (
+                          <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+                            Registered {sch.createdAt.slice(0, 10)}
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-4">
                         <p className="text-sm font-medium text-[#12151C]">{sch.adminName}</p>
                         <p className="text-xs text-[#64748B]">{sch.ownerEmail}</p>
                         <p className="text-xs text-[#64748B]">{sch.ownerPhone || 'No phone provided'}</p>
+                        {ownersList.length > 1 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {ownersList.slice(0, 4).map((o) => (
+                              <span
+                                key={o.userId}
+                                className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  o.isPrimaryOwner
+                                    ? 'bg-[#0077F5]/10 text-[#0077F5]'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                                title={`${o.fullName} (${o.email}) — ${o.role}`}
+                              >
+                                {o.fullName.split(' ')[0]} · {o.isPrimaryOwner ? 'Primary' : o.role}
+                              </span>
+                            ))}
+                            {ownersList.length > 4 && (
+                              <span className="text-[10px] text-[#64748B]">
+                                +{ownersList.length - 4} more
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-4">
                         <p className="text-sm font-semibold text-[#12151C] tabular-nums">
@@ -853,7 +901,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                           Payment: {sch.paymentStatus}
                         </p>
                       </td>
-                      <td className="px-4 py-4 min-w-[180px]">
+                      <td className="px-4 py-4 min-w-[195px]">
                         <div className="flex items-center justify-between text-xs tabular-nums text-[#475569]">
                           <span>
                             {sch.studentsCount} / {sch.maxStudents}
@@ -868,11 +916,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                             style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <p className="mt-1.5 text-[11px] tabular-nums text-[#64748B]">
-                          Teachers {sch.teachersCount}/{sch.maxTeachers} · Staff {(sch.staffCount ?? 0)}/{sch.maxStaff}
+                        <p className="mt-1.5 text-[11px] tabular-nums text-[#475569]">
+                          This month: <strong>{sch.monthlyStudentsAdded ?? 0}</strong>/{sch.monthlyStudentLimit ?? 150} admissions
                         </p>
                         <p className="text-[11px] tabular-nums text-[#64748B]">
-                          Additional users {(sch.userCount ?? 0)}/{sch.maxUsers}
+                          Teachers {sch.teachersCount}/{sch.maxTeachers} · Owners {ownersList.length || 1}
                         </p>
                       </td>
                       <td className="px-4 py-4 text-xs font-semibold">
@@ -1051,6 +1099,112 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* Dynamic Subscription Plans Catalog */}
+          <div className="rounded-2xl border border-[#E2E8F2] bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#12151C]">
+                  Configurable Subscription Plans ({store.subscriptionPlans.length})
+                </h2>
+                <p className="text-xs text-[#64748B]">
+                  Manage plan pricing, monthly student admission quotas, teacher caps, and additional owner seat limits.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={runningReminders}
+                  onClick={async () => {
+                    setRunningReminders(true);
+                    try {
+                      const res = await store.runExpiryReminders();
+                      onToast(
+                        `Checked ${res.checkedSchools} schools · Dispatched ${res.remindersSent} expiry reminder(s)`
+                      );
+                    } catch (err) {
+                      onToast(
+                        err instanceof Error ? err.message : 'Unable to run expiry reminders.'
+                      );
+                    } finally {
+                      setRunningReminders(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#D8E0EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] disabled:opacity-50 cursor-pointer"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>{runningReminders ? 'Checking…' : 'Run 5/3/1d Reminders'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlanModalState({ open: true, editing: null })}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0077F5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0065D1] cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Create Plan</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              {store.subscriptionPlans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="flex flex-col justify-between rounded-xl border border-[#E2E8F2] bg-[#F8FAFD] p-4 space-y-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display text-sm font-bold text-[#12151C]">{plan.name}</h3>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          plan.isActive
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {plan.isActive ? 'Active' : 'Inactive'}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-display text-lg font-bold text-[#0077F5] tabular-nums">
+                      {formatPKR(plan.monthlyPricePKR)}
+                      <span className="text-xs font-normal text-[#64748B]">/mo</span>
+                    </p>
+                    <p className="mt-2 text-[11px] text-[#475569] space-y-0.5">
+                      <span className="block">• {plan.monthlyStudentLimit} students / month</span>
+                      <span className="block">• Up to {plan.maxStudents.toLocaleString()} total students</span>
+                      <span className="block">• Up to {plan.maxTeachers} teachers</span>
+                      <span className="block">• Up to {plan.maxAdditionalOwners} additional owners</span>
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F2] pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setPlanModalState({ open: true, editing: plan })}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#D8E0EC] bg-white px-2.5 py-1 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] cursor-pointer"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await store.updateSubscriptionPlan(plan.id, { isActive: !plan.isActive });
+                        onToast(`${plan.name} plan ${plan.isActive ? 'deactivated' : 'activated'}`);
+                      }}
+                      className="rounded-lg border border-[#D8E0EC] bg-white px-2.5 py-1 text-xs font-semibold text-[#475569] hover:border-[#12151C] hover:text-[#12151C] cursor-pointer"
+                    >
+                      {plan.isActive ? 'Disable' : 'Enable'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {store.subscriptionPlans.length === 0 && (
+                <div className="col-span-full rounded-xl border border-dashed border-[#D8E0EC] p-6 text-center text-xs text-[#64748B]">
+                  No custom database plans loaded yet. Click &ldquo;Create Plan&rdquo; to add a configurable plan tier.
+                </div>
+              )}
+            </div>
           </div>
         </>
       )}
@@ -1668,6 +1822,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         <ManageSubscriptionModal
           school={activeSubSchool}
           invoices={store.invoices.filter((i) => i.schoolId === activeSubSchool.id)}
+          fetchHistory={store.fetchSubscriptionHistory}
           onClose={() => setSubModalSchoolId(null)}
           onRenew={async (months, cycle) => {
             await store.renewSchoolSubscription(activeSubSchool.id, months, cycle);
@@ -1678,26 +1833,21 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             onToast(`${activeSubSchool.name} and its records were deleted`);
             setSubModalSchoolId(null);
           }}
-          onSubscriptionAction={async (
-            action: SubscriptionAdminAction,
-            durationDays,
-            markPaid
-          ) => {
-            await store.manageSchoolSubscription(
-              activeSubSchool.id,
-              action,
-              durationDays,
-              markPaid
-            );
+          onSubscriptionAction={async (action: SubscriptionAdminAction, options) => {
+            await store.manageSchoolSubscription(activeSubSchool.id, action, options);
             const actionLabel: Record<SubscriptionAdminAction, string> = {
               approve: 'approved',
+              reject: 'rejected',
               verify_payment: 'payment verified for',
               toggle_payment: 'payment status updated for',
-              activate: 'activated',
+              activate: 'approved & activated',
               reactivate: 'reactivated',
               deactivate: 'deactivated',
               suspend: 'suspended',
               set_duration: 'duration updated for',
+              increase_days: 'days increased for',
+              decrease_days: 'days decreased for',
+              set_expiry_date: 'expiry date updated for',
             };
             onToast(
               action === 'verify_payment'
@@ -1705,7 +1855,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 : action === 'toggle_payment'
                 ? `Updated payment status for ${activeSubSchool.name}`
                 : action === 'set_duration'
-                ? `Updated ${activeSubSchool.name} to ${durationDays} active days`
+                ? options?.durationDays === 0
+                  ? `${activeSubSchool.name} set to 0 days (expired immediately)`
+                  : `Updated ${activeSubSchool.name} to ${options?.durationDays} active days`
+                : action === 'set_expiry_date'
+                ? `Set ${activeSubSchool.name} expiry date to ${options?.expiryDate}`
                 : `${activeSubSchool.name} ${actionLabel[action]}`
             );
           }}
@@ -1716,6 +1870,23 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 ? `Updated ${activeSubSchool.name} (${plan} · ${customOverrides.maxStudents.toLocaleString()} seats · ${formatPKR(customOverrides.monthlyFeePKR ?? 0)}/mo)`
                 : `Updated ${activeSubSchool.name} to ${plan} (${cycle})`
             );
+          }}
+        />
+      )}
+
+      {planModalState.open && (
+        <SubscriptionPlanFormModal
+          existing={planModalState.editing}
+          onClose={() => setPlanModalState({ open: false, editing: null })}
+          onSave={async (payload) => {
+            if (planModalState.editing) {
+              await store.updateSubscriptionPlan(planModalState.editing.id, payload);
+              onToast(`Updated subscription plan "${payload.name}"`);
+            } else {
+              await store.createSubscriptionPlan(payload);
+              onToast(`Created subscription plan "${payload.name}"`);
+            }
+            setPlanModalState({ open: false, editing: null });
           }}
         />
       )}

@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { getSupabaseClient } from '../../config/supabase.ts';
 import {
   authenticate,
+  requireActiveWriteSubscription,
   requirePermission,
   requirePlatformAdmin,
   requireTenantContext,
 } from '../../middleware/auth.ts';
 import { authRateLimiter, validateBody } from '../../middleware/security.ts';
 import { recordAuditLog } from '../../services/audit.service.ts';
+import { notifySuperAdmins } from '../../services/notification.service.ts';
 import { AuthRequest } from '../../types/express.ts';
 import { sanitizePostgrestError, sendSuccess } from '../../utils/errors.ts';
 
@@ -77,6 +79,7 @@ settingsRouter.get('/school', requireTenantContext, async (req: AuthRequest, res
 settingsRouter.put(
   '/school',
   requireTenantContext,
+  requireActiveWriteSubscription,
   requirePermission('branding'),
   validateBody(brandingSchema),
   async (req: AuthRequest, res, next) => {
@@ -431,6 +434,14 @@ publicRouter.post(
         .single();
 
       if (error || !data) throw sanitizePostgrestError(error);
+
+      void notifySuperAdmins({
+        category: 'demo_enquiry',
+        title: `New Demo Enquiry: ${b.schoolName}`,
+        message: `${b.fullName} (${b.email}, ${b.phone}) requested a demo for ${b.schoolName} (${b.city || 'Pakistan'}).`,
+        metadata: { enquiryId: data.id, schoolName: b.schoolName, email: b.email },
+      });
+
       sendSuccess(res, data, 'Demo enquiry submitted successfully.', 201);
     } catch (err) {
       next(err);

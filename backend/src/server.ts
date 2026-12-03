@@ -1,5 +1,7 @@
 import { createApiApp } from './app.ts';
 import { env, getSetupStatus } from './config/env.ts';
+import { startSubscriptionReminderScheduler } from './services/subscription-reminder.service.ts';
+import { ensureConfiguredSuperAdmin } from './services/super-admin-bootstrap.ts';
 import { logger } from './utils/logger.ts';
 
 const app = createApiApp({ mountNotFound: true });
@@ -11,4 +13,6 @@ app.listen(port, '0.0.0.0', () => {
     supabaseConfigured: status.supabaseConfigured,
     smtpConfigured: status.smtpConfigured,
   });
+  void ensureConfiguredSuperAdmin();
+  startSubscriptionReminderScheduler();
 });

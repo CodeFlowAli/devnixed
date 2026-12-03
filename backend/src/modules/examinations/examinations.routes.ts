@@ -4,20 +4,22 @@ import { getSupabaseClient } from '../../config/supabase.ts';
 import {
   assertTeacherClassScope,
   authenticate,
+  requireActiveWriteSubscription,
   requirePermission,
   requireTenantContext,
 } from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/security.ts';
 import { recordAuditLog } from '../../services/audit.service.ts';
 import { emailService } from '../../services/email.service.ts';
+import { notifySchoolAudience } from '../../services/notification.service.ts';
 import { AuthRequest } from '../../types/express.ts';
 import { AppError, sanitizePostgrestError, sendSuccess } from '../../utils/errors.ts';
 
 const createExamScheduleSchema = z.object({
-  title: z.string().min(2).max(160),
+  title: z.string().trim().min(2).max(160),
   examType: z.enum(['Monthly Test', 'Mid-Term', 'Final Term']),
   academicSession: z.string().default('2026–2027'),
-  className: z.string().min(1).max(60),
+  className: z.string().trim().min(1).max(60),
   startDate: z.string().min(8),
   endDate: z.string().min(8),
   totalMarksPerSubject: z.number().int().min(10).max(500).default(100),
@@ -26,20 +28,20 @@ const createExamScheduleSchema = z.object({
 });
 
 const createHomeworkSchema = z.object({
-  title: z.string().min(2).max(160),
-  subject: z.string().min(1).max(80),
-  className: z.string().min(1).max(60),
-  section: z.string().min(1).max(20).default('A'),
+  title: z.string().trim().min(2).max(160),
+  subject: z.string().trim().min(1).max(80),
+  className: z.string().trim().min(1).max(60),
+  section: z.string().trim().min(1).max(20).default('A'),
   description: z.string().max(1000).default(''),
   dueDate: z.string().min(8),
 });
 
 const upsertResultSchema = z.object({
-  examTitle: z.string().min(2).max(160),
+  examTitle: z.string().trim().min(2).max(160),
   academicSession: z.string().optional().default('2026–2027'),
   studentId: z.string().uuid(),
-  studentName: z.string().min(1).max(140),
-  className: z.string().min(1).max(60),
+  studentName: z.string().trim().min(1).max(140),
+  className: z.string().trim().min(1).max(60),
   section: z.string().default('A'),
   absent: z.boolean().default(false),
   marks: z.object({
@@ -51,6 +53,18 @@ const upsertResultSchema = z.object({
   }),
 });
 
+async function getLinkedStudentClasses(req: AuthRequest): Promise<string[]> {
+  const linked = req.activeMembership?.linkedStudentIds || [];
+  if (linked.length === 0) return [];
+  const supabase = getSupabaseClient();
+  const { data } = await supabase
+    .from('students')
+    .select('class_name')
+    .eq('school_id', req.activeSchoolId!)
+    .in('id', linked);
+  return Array.from(new Set((data || []).map((r) => String(r.class_name)).filter(Boolean)));
+}
+
 export const examinationsRouter = Router();
 examinationsRouter.use(authenticate, requireTenantContext);
 
@@ -58,16 +72,23 @@ examinationsRouter.use(authenticate, requireTenantContext);
 examinationsRouter.get('/', async (req: AuthRequest, res, next) => {
   try {
     const supabase = getSupabaseClient();
+    const role = req.activeMembership?.roleName;
     let query = supabase
       .from('exam_schedules')
       .select('*')
       .eq('school_id', req.activeSchoolId!)
       .order('start_date', { ascending: false });
 
-    if (!req.isSuperAdmin && req.activeMembership?.roleName === 'Teacher') {
-      const assigned = req.activeMembership.assignedClasses || [];
+    if (!req.isSuperAdmin && role === 'Teacher') {
+      const assigned = req.activeMembership?.assignedClasses || [];
       if (assigned.length === 0) return sendSuccess(res, []);
-      query = query.in('class_name', assigned);
+      query = query.in('class_name', [...assigned, 'All Grades', 'All']);
+    }
+
+    if (!req.isSuperAdmin && (role === 'Parent' || role === 'Student')) {
+      const classes = await getLinkedStudentClasses(req);
+      if (classes.length === 0) return sendSuccess(res, []);
+      query = query.in('class_name', [...classes, 'All Grades', 'All']);
     }
 
     const { data, error } = await query;
@@ -80,17 +101,20 @@ examinationsRouter.get('/', async (req: AuthRequest, res, next) => {
 
 examinationsRouter.post(
   '/',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   validateBody(createExamScheduleSchema),
   async (req: AuthRequest, res, next) => {
     try {
       assertTeacherClassScope(req, req.body.className);
-      const b = req.body;
+      const b = req.body as z.infer<typeof createExamScheduleSchema>;
       const supabase = getSupabaseClient();
+      const schoolId = req.activeSchoolId!;
+
       const { data, error } = await supabase
         .from('exam_schedules')
         .insert({
-          school_id: req.activeSchoolId!,
+          school_id: schoolId,
           title: b.title,
           exam_type: b.examType,
           academic_session: b.academicSession,
@@ -106,14 +130,30 @@ examinationsRouter.post(
 
       if (error || !data) throw sanitizePostgrestError(error);
 
-      // Dispatch Gmail alerts to matching teachers, parents, and students
+      // Dispatch strictly tenant-scoped in-app exam notification (NEVER sent to other schools or Super Admin)
+      await notifySchoolAudience({
+        schoolId,
+        audience: 'Everyone',
+        category: 'exam',
+        title: `Exam Schedule: ${b.title} (${b.className})`,
+        message: `${b.examType} scheduled from ${b.startDate} to ${b.endDate} for ${b.className}. Total marks: ${b.totalMarksPerSubject}, Passing: ${b.passingMarksPerSubject}.`,
+        metadata: {
+          examId: data.id,
+          examType: b.examType,
+          className: b.className,
+          startDate: b.startDate,
+          endDate: b.endDate,
+        },
+      });
+
+      // Dispatch email alerts ONLY to matching teachers, parents, and students inside this school
       const [{ data: schoolRow }, { data: teacherRows }, { data: studentRows }] = await Promise.all([
-        supabase.from('schools').select('name').eq('id', req.activeSchoolId!).maybeSingle(),
-        supabase.from('teachers').select('name, email, assigned_classes').eq('school_id', req.activeSchoolId!),
+        supabase.from('schools').select('name').eq('id', schoolId).maybeSingle(),
+        supabase.from('teachers').select('name, email, assigned_classes').eq('school_id', schoolId),
         supabase
           .from('students')
-          .select('name, guardian_name, guardian_email, class_name')
-          .eq('school_id', req.activeSchoolId!),
+          .select('name, guardian_name, guardian_email, student_email, class_name')
+          .eq('school_id', schoolId),
       ]);
 
       const isAllGrades = b.className === 'All Grades' || b.className === 'All';
@@ -124,17 +164,24 @@ examinationsRouter.post(
         if (!email) continue;
         const classes = String(t.assigned_classes || '')
           .split(',')
-          .map((c) => c.trim());
+          .map((c) => c.trim())
+          .filter(Boolean);
         if (isAllGrades || classes.includes(b.className) || classes.length === 0) {
           recipients.set(email, String(t.name || 'Teacher'));
         }
       }
 
       for (const s of studentRows || []) {
-        const email = String(s.guardian_email || '').trim().toLowerCase();
-        if (!email) continue;
-        if (isAllGrades || s.class_name === b.className) {
-          recipients.set(email, String(s.guardian_name || s.name || 'Parent / Student'));
+        if (!isAllGrades && s.class_name !== b.className) continue;
+        const guardianEmail = String(s.guardian_email || '').trim().toLowerCase();
+        if (guardianEmail) {
+          recipients.set(guardianEmail, String(s.guardian_name || s.name || 'Parent / Guardian'));
+        }
+        const studentEmail = String((s as Record<string, unknown>).student_email || '')
+          .trim()
+          .toLowerCase();
+        if (studentEmail) {
+          recipients.set(studentEmail, String(s.name || 'Student'));
         }
       }
 
@@ -162,7 +209,7 @@ examinationsRouter.post(
         res,
         { ...data, notifiedRecipientCount: recipients.size },
         recipients.size > 0
-          ? `Exam schedule created and ${recipients.size} Gmail notification(s) dispatched.`
+          ? `Exam schedule created and ${recipients.size} notification(s) dispatched.`
           : 'Exam schedule created.',
         201
       );
@@ -174,6 +221,7 @@ examinationsRouter.post(
 
 examinationsRouter.delete(
   '/:id',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -205,16 +253,23 @@ examinationsRouter.delete(
 examinationsRouter.get('/homework', async (req: AuthRequest, res, next) => {
   try {
     const supabase = getSupabaseClient();
+    const role = req.activeMembership?.roleName;
     let query = supabase
       .from('homework_assignments')
       .select('*')
       .eq('school_id', req.activeSchoolId!)
       .order('due_date', { ascending: false });
 
-    if (!req.isSuperAdmin && req.activeMembership?.roleName === 'Teacher') {
-      const assigned = req.activeMembership.assignedClasses || [];
+    if (!req.isSuperAdmin && role === 'Teacher') {
+      const assigned = req.activeMembership?.assignedClasses || [];
       if (assigned.length === 0) return sendSuccess(res, []);
       query = query.in('class_name', assigned);
+    }
+
+    if (!req.isSuperAdmin && (role === 'Parent' || role === 'Student')) {
+      const classes = await getLinkedStudentClasses(req);
+      if (classes.length === 0) return sendSuccess(res, []);
+      query = query.in('class_name', classes);
     }
 
     const { data, error } = await query;
@@ -227,6 +282,7 @@ examinationsRouter.get('/homework', async (req: AuthRequest, res, next) => {
 
 examinationsRouter.post(
   '/homework',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   validateBody(createHomeworkSchema),
   async (req: AuthRequest, res, next) => {
@@ -261,6 +317,7 @@ examinationsRouter.post(
 
 examinationsRouter.delete(
   '/homework/:id',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -289,6 +346,7 @@ examinationsRouter.delete(
 
 examinationsRouter.patch(
   '/homework/:id/toggle',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -356,6 +414,7 @@ resultsRouter.get('/', async (req: AuthRequest, res, next) => {
 
 resultsRouter.post(
   '/',
+  requireActiveWriteSubscription,
   requirePermission('exams'),
   validateBody(upsertResultSchema),
   async (req: AuthRequest, res, next) => {

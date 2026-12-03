@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -39,6 +39,7 @@ import {
   ExamScheduleRecord,
   ExpenseCategory,
   ExpenseRecord,
+  FeePaymentEntry,
   FeeRecord,
   FeeStructureItem,
   IncomeRecord,
@@ -206,17 +207,25 @@ export const StudentFormModal: React.FC<{
     existing?.admissionNo ?? `DNX-2026-${Math.floor(1100 + Math.random() * 8800)}`
   );
   const [registrationNo, setRegistrationNo] = useState(
-    existing?.registrationNo ?? `REG-26-${Math.floor(100 + Math.random() * 899)}`
+    existing?.registrationNo ?? (existing ? '' : `REG-26-${Math.floor(100 + Math.random() * 899)}`)
   );
   const [gender, setGender] = useState<'Male' | 'Female'>(existing?.gender ?? 'Male');
-  const [dob, setDob] = useState(existing?.dob ?? '2012-05-15');
+  const [dob, setDob] = useState(existing?.dob ?? '');
   const [className, setClassName] = useState(initialClass);
   const [section, setSection] = useState(existing?.section ?? 'A');
   const [guardianName, setGuardianName] = useState(existing?.guardianName ?? '');
   const [guardianRelation, setGuardianRelation] = useState(existing?.guardianRelation ?? 'Father');
   const [guardianEmail, setGuardianEmail] = useState(existing?.guardianEmail ?? '');
-  const [phone, setPhone] = useState(existing?.phone ?? '+92 300 ');
-  const [emergencyPhone, setEmergencyPhone] = useState(existing?.emergencyPhone ?? '+92 321 ');
+  const [studentEmail, setStudentEmail] = useState(existing?.studentEmail ?? '');
+  const [createStudentLogin, setCreateStudentLogin] = useState<boolean>(
+    Boolean(!existing || existing?.studentEmail)
+  );
+  const [studentPortalPassword, setStudentPortalPassword] = useState<string>(() =>
+    existing ? '' : generateSecurePassword('STU')
+  );
+  const [showStudentPwd, setShowStudentPwd] = useState(false);
+  const [phone, setPhone] = useState(existing?.phone ?? '');
+  const [emergencyPhone, setEmergencyPhone] = useState(existing?.emergencyPhone ?? '');
   const [address, setAddress] = useState(existing?.address ?? '');
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(existing?.photoUrl);
   const [previousSchool, setPreviousSchool] = useState(existing?.previousSchool ?? '');
@@ -245,6 +254,35 @@ export const StudentFormModal: React.FC<{
     existing?.status ?? defaultStatus ?? 'Active'
   );
   const [formError, setFormError] = useState('');
+
+  // Re-sync form state cleanly whenever a different existing student is opened (prevents stale field overwrites)
+  useEffect(() => {
+    if (!existing) return;
+    setName(existing.name ?? '');
+    setAdmissionNo(existing.admissionNo ?? '');
+    setRegistrationNo(existing.registrationNo ?? '');
+    setGender(existing.gender ?? 'Male');
+    setDob(existing.dob ?? '');
+    setClassName(existing.className ?? '');
+    setSection(existing.section ?? 'A');
+    setGuardianName(existing.guardianName ?? '');
+    setGuardianRelation(existing.guardianRelation ?? 'Father');
+    setGuardianEmail(existing.guardianEmail ?? '');
+    setStudentEmail(existing.studentEmail ?? '');
+    setCreateStudentLogin(Boolean(existing.studentEmail));
+    setStudentPortalPassword('');
+    setPhone(existing.phone ?? '');
+    setEmergencyPhone(existing.emergencyPhone ?? '');
+    setAddress(existing.address ?? '');
+    setPhotoUrl(existing.photoUrl);
+    setPreviousSchool(existing.previousSchool ?? '');
+    setFeeStatus(existing.feeStatus ?? 'Paid');
+    setFeeAmountPKR(String(existing.feeAmountPKR ?? 0));
+    setFeeDiscountPKR(String(existing.feeDiscountPKR ?? 0));
+    setPaymentMethod(existing.paymentMethod ?? 'Cash');
+    setPortalPassword('');
+    setStatus(existing.status ?? 'Active');
+  }, [existing?.id]);
 
   const handleClassChange = (nextClass: string) => {
     setClassName(nextClass);
@@ -279,8 +317,21 @@ export const StudentFormModal: React.FC<{
       return;
     }
     const cleanEmail = guardianEmail.trim().toLowerCase();
+    const cleanStudentEmail = studentEmail.trim().toLowerCase();
+    if (cleanEmail && cleanStudentEmail && cleanEmail === cleanStudentEmail) {
+      setFormError('Student portal email and Guardian/Parent portal email must be different addresses.');
+      return;
+    }
     if (!existing && cleanEmail && portalPassword.trim().length > 0 && portalPassword.trim().length < 8) {
-      setFormError('Family portal password must be at least 8 characters.');
+      setFormError('Parent portal password must be at least 8 characters.');
+      return;
+    }
+    if (
+      cleanStudentEmail &&
+      studentPortalPassword.trim().length > 0 &&
+      studentPortalPassword.trim().length < 8
+    ) {
+      setFormError('Student portal password must be at least 8 characters.');
       return;
     }
 
@@ -290,16 +341,22 @@ export const StudentFormModal: React.FC<{
     onSave({
       schoolId,
       admissionNo: admissionNo.trim(),
-      registrationNo: registrationNo.trim() || undefined,
+      registrationNo: registrationNo.trim() || existing?.registrationNo || undefined,
       name: name.trim(),
       gender,
-      dob,
+      dob: dob.trim() || existing?.dob || undefined,
       className: className.trim(),
       section,
       academicSession: existing?.academicSession ?? '2026–2027',
       guardianName: guardianName.trim(),
-      guardianRelation: guardianRelation.trim() || 'Father',
+      guardianRelation: guardianRelation.trim() || existing?.guardianRelation || 'Father',
       guardianEmail: cleanEmail || undefined,
+      studentEmail: cleanStudentEmail || undefined,
+      createStudentLogin: Boolean(cleanStudentEmail && createStudentLogin),
+      studentPortalPassword:
+        cleanStudentEmail && studentPortalPassword.trim().length >= 8
+          ? studentPortalPassword.trim()
+          : undefined,
       phone: phone.trim(),
       emergencyPhone: emergencyPhone.trim() || undefined,
       address: address.trim() || undefined,
@@ -310,7 +367,7 @@ export const StudentFormModal: React.FC<{
       feeDiscountPKR: numericDiscount,
       paymentMethod,
       portalPassword: cleanEmail && portalPassword.trim().length >= 8 ? portalPassword.trim() : undefined,
-      sendCredentialsEmail: Boolean(cleanEmail && sendCredentialsEmail),
+      sendCredentialsEmail: Boolean((cleanEmail || cleanStudentEmail) && sendCredentialsEmail),
       attendanceRate: existing?.attendanceRate ?? 100,
       admissionDate: existing?.admissionDate ?? getTodayISO(),
       status,
@@ -530,7 +587,7 @@ export const StudentFormModal: React.FC<{
               />
             </div>
             <div>
-              <label className={labelClass}>Guardian Email (Parent &amp; Student Login)</label>
+              <label className={labelClass}>Guardian Email (Parent Portal Login)</label>
               <input
                 type="email"
                 value={guardianEmail}
@@ -545,6 +602,7 @@ export const StudentFormModal: React.FC<{
                 <input
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+92 300 0000000"
                   className={inputClass}
                 />
               </div>
@@ -553,6 +611,7 @@ export const StudentFormModal: React.FC<{
                 <input
                   value={emergencyPhone}
                   onChange={(e) => setEmergencyPhone(e.target.value)}
+                  placeholder="+92 321 0000000"
                   className={inputClass}
                 />
               </div>
@@ -563,8 +622,8 @@ export const StudentFormModal: React.FC<{
                   <div className="sm:col-span-8">
                     <label className={labelClass}>
                       {existing
-                        ? 'Reset Family Portal Password (optional)'
-                        : 'Family Portal Password (min 8 chars)'}
+                        ? 'Reset Parent Portal Password (optional)'
+                        : 'Parent Portal Password (min 8 chars)'}
                     </label>
                     <div className="relative">
                       <Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -587,7 +646,7 @@ export const StudentFormModal: React.FC<{
                   <div className="sm:col-span-4 flex items-end">
                     <button
                       type="button"
-                      onClick={() => setPortalPassword(generateSecurePassword('FAM'))}
+                      onClick={() => setPortalPassword(generateSecurePassword('PAR'))}
                       className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2.5 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] cursor-pointer"
                     >
                       Generate
@@ -602,11 +661,76 @@ export const StudentFormModal: React.FC<{
                     className="h-4 w-4 rounded accent-[#0077F5]"
                   />
                   <span>
-                    Email login details to {guardianEmail.trim()} (works for both Parent &amp; Student portals; siblings with the same email auto-link)
+                    Email Parent Portal login details to {guardianEmail.trim()} (siblings with the same guardian email auto-link)
                   </span>
                 </label>
               </div>
             )}
+
+            {/* Dedicated Student Portal Login (Independent of Parent Account) */}
+            <div className="sm:col-span-2 rounded-xl border border-[#E2E8F2] bg-[#F8FAFD] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-[#12151C]">Dedicated Student Portal Login (Optional)</p>
+                  <p className="text-[11px] text-[#64748B]">
+                    Give this student their own separate Student Portal email &amp; password (must differ from Guardian email).
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#12151C] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createStudentLogin}
+                    onChange={(e) => setCreateStudentLogin(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[#0077F5]"
+                  />
+                  <span>Enable</span>
+                </label>
+              </div>
+              {createStudentLogin && (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                  <div className="sm:col-span-6">
+                    <label className={labelClass}>Student Login Email</label>
+                    <input
+                      type="email"
+                      value={studentEmail}
+                      onChange={(e) => setStudentEmail(e.target.value)}
+                      placeholder="student.name@gmail.com"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className={labelClass}>
+                      {existing ? 'Reset Student Password' : 'Student Password'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showStudentPwd ? 'text' : 'password'}
+                        value={studentPortalPassword}
+                        onChange={(e) => setStudentPortalPassword(e.target.value)}
+                        placeholder={existing ? 'Leave blank to keep' : 'Min 8 chars'}
+                        className={`${inputClass} pr-9 font-mono text-xs`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowStudentPwd((p) => !p)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#12151C] cursor-pointer"
+                      >
+                        {showStudentPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2 flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => setStudentPortalPassword(generateSecurePassword('STU'))}
+                      className="w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2.5 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] cursor-pointer"
+                    >
+                      Gen
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             <div>
               <label className={labelClass}>Previous School (Optional)</label>
               <input
@@ -790,7 +914,7 @@ export const TeacherFormModal: React.FC<{
     availableClasses.length === 0 ? existing?.assignedClasses ?? '' : ''
   );
   const [qualification, setQualification] = useState(existing?.qualification ?? 'M.Sc.');
-  const [phone, setPhone] = useState(existing?.phone ?? '+92 300 ');
+  const [phone, setPhone] = useState(existing?.phone ?? '');
   const [email, setEmail] = useState(existing?.email ?? '');
   const [address, setAddress] = useState(existing?.address ?? '');
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(existing?.photoUrl);
@@ -805,6 +929,22 @@ export const TeacherFormModal: React.FC<{
   const [copiedCreds, setCopiedCreds] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!existing) return;
+    setName(existing.name ?? '');
+    setEmployeeId(existing.employeeId ?? '');
+    setSubject(existing.subject ?? '');
+    setSelectedClasses(initialSelectedClasses);
+    setQualification(existing.qualification ?? '');
+    setPhone(existing.phone ?? '');
+    setEmail(existing.email ?? '');
+    setAddress(existing.address ?? '');
+    setPhotoUrl(existing.photoUrl);
+    setSalaryPKR(String(existing.salaryPKR ?? 55000));
+    setStatus(existing.status ?? 'Active');
+    setPortalPassword('');
+  }, [existing?.id]);
 
   const toggleAssignedClass = (cls: string) => {
     setSelectedClasses((prev) =>
@@ -2632,14 +2772,13 @@ export const AnnouncementFormModal: React.FC<{
   );
 };
 
-/* 10. COMPLETE USER & ROLE PROVISIONING MODAL (Teacher, Accountant, Receptionist, Parent, Student, Staff) */
+/* 10. SCHOOL OWNER / PARTNER & ADMIN ACCESS PROVISIONING MODAL (Enforces Additional Owner Seat Limit) */
 type SchoolAssignableRole =
-  | 'Teacher'
+  | 'School Partner'
+  | 'School Owner'
+  | 'School Admin'
   | 'Accountant'
-  | 'Receptionist'
-  | 'Parent'
-  | 'Student'
-  | 'Staff';
+  | 'Receptionist';
 
 const STAFF_ASSIGNABLE_PERMISSIONS: SchoolPermissionKey[] = [
   'academics',
@@ -2654,31 +2793,44 @@ const STAFF_ASSIGNABLE_PERMISSIONS: SchoolPermissionKey[] = [
   'announcements',
   'reports',
   'branding',
+  'staff-access',
 ];
 
-const NON_FAMILY_STAFF_ROLES: SchoolAssignableRole[] = [
-  'Teacher',
+const OWNER_PARTNER_ASSIGNABLE_ROLES: SchoolAssignableRole[] = [
+  'School Partner',
+  'School Owner',
+  'School Admin',
   'Accountant',
   'Receptionist',
-  'Staff',
 ];
 
 const ROLE_DEFAULT_PERMS: Record<SchoolAssignableRole, SchoolPermissionKey[]> = {
-  Teacher: ['students', 'attendance', 'exams', 'timetable', 'announcements'],
+  'School Owner': [...STAFF_ASSIGNABLE_PERMISSIONS],
+  'School Partner': [
+    'academics',
+    'students',
+    'teachers',
+    'attendance',
+    'exams',
+    'timetable',
+    'fees',
+    'expenses',
+    'documents',
+    'announcements',
+    'reports',
+    'branding',
+  ],
+  'School Admin': [...STAFF_ASSIGNABLE_PERMISSIONS],
   Accountant: ['fees', 'expenses', 'reports', 'documents', 'announcements'],
   Receptionist: ['students', 'documents', 'announcements', 'timetable'],
-  Parent: ['announcements'],
-  Student: ['announcements'],
-  Staff: ['announcements'],
 };
 
 const ROLE_DEFAULT_DESIGNATION: Record<SchoolAssignableRole, string> = {
-  Teacher: 'Subject Teacher',
-  Accountant: 'Senior Accounts Officer',
+  'School Owner': 'Co-Owner / Managing Director',
+  'School Partner': 'School Partner / Director',
+  'School Admin': 'Campus Operations Admin',
+  Accountant: 'Finance Admin / Senior Accountant',
   Receptionist: 'Admissions & Front Desk Officer',
-  Parent: 'Parent / Guardian',
-  Student: 'Enrolled Student',
-  Staff: 'Campus Operations Staff',
 };
 
 export const StaffAccessModal: React.FC<{
@@ -2698,8 +2850,6 @@ export const StaffAccessModal: React.FC<{
 }> = ({
   schoolId,
   schoolName,
-  students = [],
-  availableClasses = [],
   staffSeatsUsed = 0,
   maxStaffSeats = 5,
   existing,
@@ -2708,21 +2858,22 @@ export const StaffAccessModal: React.FC<{
 }) => {
   const initialRole: SchoolAssignableRole =
     existing &&
-    (['Teacher', 'Accountant', 'Receptionist', 'Parent', 'Student', 'Staff'] as UserRole[]).includes(
-      existing.role
-    )
+    OWNER_PARTNER_ASSIGNABLE_ROLES.includes(existing.role as SchoolAssignableRole)
       ? (existing.role as SchoolAssignableRole)
-      : 'Teacher';
+      : 'School Partner';
 
   const [role, setRole] = useState<SchoolAssignableRole>(initialRole);
+  const [ownerAccessLevel, setOwnerAccessLevel] = useState<string>(
+    existing?.ownerAccessLevel || (initialRole === 'School Owner' ? 'Co-Owner' : 'Partner')
+  );
   const [fullName, setFullName] = useState(existing?.fullName ?? '');
   const [designation, setDesignation] = useState(
     existing?.designation ?? ROLE_DEFAULT_DESIGNATION[initialRole]
   );
   const [email, setEmail] = useState(existing?.email ?? '');
-  const [phone, setPhone] = useState(existing?.phone ?? '+92 300 ');
+  const [phone, setPhone] = useState(existing?.phone ?? '');
   const [password, setPassword] = useState(
-    existing ? existing.password || '' : generateSecurePassword('USR')
+    existing ? existing.password || '' : generateSecurePassword('OWN')
   );
   const [status, setStatus] = useState<'Active' | 'Suspended'>(existing?.status ?? 'Active');
   const [permissions, setPermissions] = useState<SchoolPermissionKey[]>(
@@ -2730,26 +2881,28 @@ export const StaffAccessModal: React.FC<{
       (p) => (p as string) !== 'security'
     )
   );
-  const [assignedClasses, setAssignedClasses] = useState<string[]>(
-    existing?.assignedClasses ?? []
-  );
-  const [linkedStudentIds, setLinkedStudentIds] = useState<string[]>(
-    existing?.linkedStudentIds ?? (students[0] ? [students[0].id] : [])
-  );
   const [sendCredentialsEmail, setSendCredentialsEmail] = useState<boolean>(!existing);
   const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
 
-  const isStaffSeatLimitReached =
-    !existing && NON_FAMILY_STAFF_ROLES.includes(role) && staffSeatsUsed >= maxStaffSeats;
+  const isStaffSeatLimitReached = !existing && staffSeatsUsed >= maxStaffSeats;
 
   const handleRoleSwitch = (nextRole: SchoolAssignableRole) => {
     setRole(nextRole);
     if (!existing) {
       setDesignation(ROLE_DEFAULT_DESIGNATION[nextRole]);
       setPermissions(ROLE_DEFAULT_PERMS[nextRole]);
-      setPassword(generateSecurePassword(nextRole.slice(0, 3).toUpperCase()));
+      setOwnerAccessLevel(
+        nextRole === 'School Owner'
+          ? 'Co-Owner'
+          : nextRole === 'School Partner'
+          ? 'Partner'
+          : nextRole === 'Accountant'
+          ? 'Finance Admin'
+          : 'Operations Admin'
+      );
+      setPassword(generateSecurePassword(nextRole.replace(/\s+/g, '').slice(0, 3).toUpperCase()));
     }
   };
 
@@ -2759,21 +2912,9 @@ export const StaffAccessModal: React.FC<{
     );
   };
 
-  const toggleClass = (cls: string) => {
-    setAssignedClasses((prev) =>
-      prev.includes(cls) ? prev.filter((c) => c !== cls) : [...prev, cls]
-    );
-  };
-
-  const toggleLinkedStudent = (stuId: string) => {
-    setLinkedStudentIds((prev) =>
-      prev.includes(stuId) ? prev.filter((id) => id !== stuId) : [...prev, stuId]
-    );
-  };
-
   const handleCopyCreds = () => {
     navigator.clipboard?.writeText(
-      `DevNixEdu Portal Access (${role})\n${schoolName ? `School: ${schoolName}\n` : ''}Email: ${email}\nPassword: ${password || '(unchanged)'}`
+      `DevNixEdu School Management Access (${role})\n${schoolName ? `School: ${schoolName}\n` : ''}Email: ${email}\nPassword: ${password || '(unchanged)'}`
     );
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
@@ -2784,7 +2925,7 @@ export const StaffAccessModal: React.FC<{
     setSaveError('');
     if (isStaffSeatLimitReached) {
       setSaveError(
-        `Co-admin & staff login limit reached (${maxStaffSeats} seats maximum). Please select Parent/Student or suspend an existing staff seat.`
+        `Additional School Owner / Partner limit reached (${staffSeatsUsed}/${maxStaffSeats} seats used). Suspend or remove an existing seat first.`
       );
       return;
     }
@@ -2808,16 +2949,16 @@ export const StaffAccessModal: React.FC<{
         password: password.trim(),
         phone: phone.trim(),
         role,
+        ownerAccessLevel,
         designation: designation.trim() || ROLE_DEFAULT_DESIGNATION[role],
         schoolId,
         status,
         permissions,
-        assignedClasses: role === 'Teacher' ? assignedClasses : [],
-        linkedStudentIds: role === 'Parent' || role === 'Student' ? linkedStudentIds : undefined,
+        assignedClasses: [],
         sendCredentialsEmail,
       });
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Unable to save portal account.');
+      setSaveError(err instanceof Error ? err.message : 'Unable to save owner/partner account.');
     } finally {
       setSaving(false);
     }
@@ -2825,13 +2966,13 @@ export const StaffAccessModal: React.FC<{
 
   return (
     <AdminModalShell
-      badge="Role-Based Access Provisioning"
+      badge="School Owner & Partner Access Control"
       icon={KeyRound}
-      title={existing ? `Edit Portal Access · ${existing.fullName}` : 'Create School User Account'}
+      title={existing ? `Edit Owner / Admin Access · ${existing.fullName}` : 'Add School Owner / Partner'}
       subtitle={
         schoolName
-          ? `Provision portal access for ${schoolName} (${staffSeatsUsed}/${maxStaffSeats} co-admin & staff seats used).`
-          : 'Provision login access for Teachers, Accountants, Receptionists, Parents, Students, or Staff.'
+          ? `Authorize additional School Owner/Partner/Admin access for ${schoolName} (${staffSeatsUsed}/${maxStaffSeats} additional seats used beyond Primary Owner).`
+          : 'Authorize additional School Owners, Partners, or Administrative Staff.'
       }
       onClose={onClose}
       maxWidthClass="max-w-2xl"
@@ -2844,22 +2985,24 @@ export const StaffAccessModal: React.FC<{
           </div>
         )}
 
+        <div className="rounded-xl border border-[#DCE7F9] bg-[#F4F8FF] px-3.5 py-2.5 text-[11px] font-medium text-[#1E3A5F]">
+          This section manages <strong>School Owner, Partner &amp; Admin</strong> seats (up to {maxStaffSeats} additional seats beyond the Primary Owner). Teachers are provisioned in <strong>Teachers &amp; Staff</strong>, and Students/Parents are managed in <strong>Students &amp; Admissions</strong>.
+        </div>
+
         {isStaffSeatLimitReached && (
           <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <span>
-              Maximum of <strong>{maxStaffSeats}</strong> co-admin &amp; staff logins reached ({staffSeatsUsed}/{maxStaffSeats} used). Edit or suspend an existing staff login, or choose Parent / Student below.
+              Maximum of <strong>{maxStaffSeats}</strong> additional owner/partner seats reached ({staffSeatsUsed}/{maxStaffSeats} used). Suspend or remove an existing seat before adding another.
             </span>
           </div>
         )}
 
-        {/* 6 School Roles Selector */}
+        {/* School Owner / Partner / Admin Roles Selector */}
         <div>
-          <label className={labelClass}>Portal Role</label>
+          <label className={labelClass}>Management Role</label>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {(
-              ['Teacher', 'Accountant', 'Receptionist', 'Parent', 'Student', 'Staff'] as SchoolAssignableRole[]
-            ).map((r) => (
+            {OWNER_PARTNER_ASSIGNABLE_ROLES.map((r) => (
               <button
                 key={r}
                 type="button"
@@ -2876,12 +3019,6 @@ export const StaffAccessModal: React.FC<{
           </div>
         </div>
 
-        {(role === 'Parent' || role === 'Student') && (
-          <div className="rounded-xl border border-[#DCE7F9] bg-[#F4F8FF] px-3.5 py-2.5 text-[11px] font-medium text-[#1E3A5F]">
-            Parent email &amp; password allows signing into both the <strong>Parent Portal</strong> and <strong>Student Portal</strong>, with automatic sibling switching for shared guardian emails.
-          </div>
-        )}
-
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
           <div>
             <label className={labelClass}>Full Name *</label>
@@ -2889,11 +3026,24 @@ export const StaffAccessModal: React.FC<{
               required
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder="e.g., Ayesha Tariq"
+              placeholder="e.g., Bilal Ahmed"
               className={inputClass}
             />
           </div>
           <div>
+            <label className={labelClass}>Access Level</label>
+            <select
+              value={ownerAccessLevel}
+              onChange={(e) => setOwnerAccessLevel(e.target.value)}
+              className={inputClass}
+            >
+              <option value="Co-Owner">Co-Owner (Full School Access)</option>
+              <option value="Partner">Partner (Executive Operations)</option>
+              <option value="Operations Admin">Operations Admin</option>
+              <option value="Finance Admin">Finance Admin</option>
+            </select>
+          </div>
+          <div className="sm:col-span-2">
             <label className={labelClass}>Designation</label>
             <input
               value={designation}
@@ -2963,97 +3113,26 @@ export const StaffAccessModal: React.FC<{
           </div>
         </div>
 
-        {/* Assigned Classes for Teacher */}
-        {role === 'Teacher' && (
-          <div className="rounded-xl border border-[#E2E8F2] bg-[#F6F8FC] p-3.5">
-            <p className="text-xs font-bold text-[#12151C]">Assigned Classes Scope</p>
-            <p className="mt-0.5 text-[11px] text-[#64748B]">
-              Teacher will ONLY see students, attendance, exams, and reports for these classes.
-            </p>
-            {availableClasses.length === 0 ? (
-              <p className="mt-2 text-xs font-medium text-amber-700">
-                No classes created yet. Add classes under &ldquo;Classes, Subjects &amp; Promo&rdquo; first.
-              </p>
-            ) : (
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {availableClasses.map((cls) => {
-                  const active = assignedClasses.includes(cls);
-                  return (
-                    <button
-                      key={cls}
-                      type="button"
-                      onClick={() => toggleClass(cls)}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                        active
-                          ? 'border-[#0077F5] bg-[#0077F5] text-white'
-                          : 'border-[#D8E0EC] bg-white text-[#475569]'
-                      }`}
-                    >
-                      {cls}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+        {/* Module-Wise Permissions Matrix */}
+        <div className="rounded-xl border border-[#E2E8F2] bg-[#F6F8FC] p-3.5">
+          <p className="text-xs font-bold text-[#12151C]">Module-Wise Access Control</p>
+          <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {STAFF_ASSIGNABLE_PERMISSIONS.map((perm) => (
+              <label
+                key={perm}
+                className="flex items-center gap-2 text-xs font-medium text-[#12151C] cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={permissions.includes(perm)}
+                  onChange={() => togglePerm(perm)}
+                  className="h-3.5 w-3.5 accent-[#0077F5]"
+                />
+                <span className="truncate">{PERMISSION_LABELS[perm]?.label || perm}</span>
+              </label>
+            ))}
           </div>
-        )}
-
-        {/* Linked Student(s) for Parent or Student Portal */}
-        {(role === 'Parent' || role === 'Student') && students.length > 0 && (
-          <div className="rounded-xl border border-[#E2E8F2] bg-[#F6F8FC] p-3.5">
-            <p className="text-xs font-bold text-[#12151C]">
-              {role === 'Parent'
-                ? 'Link Children (Multiple Children Supported)'
-                : 'Link Student Admission Record'}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2 max-h-28 overflow-y-auto">
-              {students.map((stu) => {
-                const active = linkedStudentIds.includes(stu.id);
-                return (
-                  <button
-                    key={stu.id}
-                    type="button"
-                    onClick={() =>
-                      role === 'Student'
-                        ? setLinkedStudentIds([stu.id])
-                        : toggleLinkedStudent(stu.id)
-                    }
-                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                      active
-                        ? 'border-[#0077F5] bg-[#0077F5] text-white'
-                        : 'border-[#D8E0EC] bg-white text-[#475569]'
-                    }`}
-                  >
-                    {stu.name} ({stu.className})
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Module-Wise Permissions Matrix (for ERP Staff roles) */}
-        {(role === 'Teacher' || role === 'Accountant' || role === 'Receptionist') && (
-          <div className="rounded-xl border border-[#E2E8F2] bg-[#F6F8FC] p-3.5">
-            <p className="text-xs font-bold text-[#12151C]">Module-Wise Access Control</p>
-            <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {STAFF_ASSIGNABLE_PERMISSIONS.map((perm) => (
-                <label
-                  key={perm}
-                  className="flex items-center gap-2 text-xs font-medium text-[#12151C] cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={permissions.includes(perm)}
-                    onChange={() => togglePerm(perm)}
-                    className="h-3.5 w-3.5 accent-[#0077F5]"
-                  />
-                  <span className="truncate">{PERMISSION_LABELS[perm]?.label || perm}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        )}
+        </div>
 
         <div className="rounded-xl border border-[#0077F5]/25 bg-[#F0F7FF] px-4 py-3">
           <label className="flex items-start gap-2.5 text-xs text-[#12151C] cursor-pointer">
@@ -3461,6 +3540,239 @@ export const TeacherScheduleAccessModal: React.FC<{
           </div>
         </div>
       </form>
+    </AdminModalShell>
+  );
+};
+
+/* 12. PARTIAL / MULTIPLE FEE PAYMENT & INSTALLMENT HISTORY MODAL */
+export const RecordFeePaymentModal: React.FC<{
+  fee: FeeRecord;
+  fetchPayments: (feeId: string) => Promise<FeePaymentEntry[]>;
+  onRecordPayment: (
+    feeId: string,
+    payload: {
+      amountPKR: number;
+      paymentMethod: 'Cash' | 'Bank Transfer' | 'Online';
+      referenceNo?: string;
+      notes?: string;
+      paymentDate?: string;
+      idempotencyKey: string;
+    }
+  ) => Promise<void>;
+  onClose: () => void;
+}> = ({ fee, fetchPayments, onRecordPayment, onClose }) => {
+  const netPayable = Math.max(
+    0,
+    fee.totalFee - (fee.discountPKR || 0) + (fee.lateFinePKR || 0)
+  );
+  const remaining = Math.max(0, fee.dueAmount);
+
+  const [amountPKR, setAmountPKR] = useState(String(remaining > 0 ? remaining : 0));
+  const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Bank Transfer' | 'Online'>(
+    fee.paymentMethod || 'Cash'
+  );
+  const [referenceNo, setReferenceNo] = useState('');
+  const [notes, setNotes] = useState('');
+  const [paymentDate, setPaymentDate] = useState(getTodayISO());
+  const [history, setHistory] = useState<FeePaymentEntry[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoadingHistory(true);
+    fetchPayments(fee.id)
+      .then((rows) => {
+        if (active) setHistory(rows);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingHistory(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fee.id, fetchPayments]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const amt = Number(amountPKR);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError('Enter a valid payment amount greater than 0.');
+      return;
+    }
+    if (amt > remaining) {
+      setError(`Overpayment is not allowed. Maximum remaining balance is ${formatPKR(remaining)}.`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const idempotencyKey = `pay-${fee.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      await onRecordPayment(fee.id, {
+        amountPKR: amt,
+        paymentMethod,
+        referenceNo: referenceNo.trim() || undefined,
+        notes: notes.trim() || undefined,
+        paymentDate,
+        idempotencyKey,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to record fee payment.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <AdminModalShell
+      badge="Fee Installments & Payment History"
+      icon={CreditCard}
+      title={`Fee Payment · ${fee.studentName}`}
+      subtitle={`${fee.receiptNo} · ${fee.className} · ${fee.month}`}
+      onClose={onClose}
+      maxWidthClass="max-w-xl"
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-3 gap-3 rounded-xl border border-[#E2E8F2] bg-[#F8FAFD] p-3.5 text-center">
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">Net Total</p>
+            <p className="mt-1 text-sm font-bold text-[#12151C] tabular-nums">{formatPKR(netPayable)}</p>
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Paid So Far</p>
+            <p className="mt-1 text-sm font-bold text-emerald-700 tabular-nums">{formatPKR(fee.paidAmount)}</p>
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-wider text-rose-700">Remaining</p>
+            <p className="mt-1 text-sm font-bold text-rose-700 tabular-nums">{formatPKR(remaining)}</p>
+          </div>
+        </div>
+
+        {remaining > 0 ? (
+          <form onSubmit={handleSubmit} className="space-y-3 rounded-xl border border-[#E2E8F2] bg-white p-4">
+            <p className="text-xs font-bold text-[#12151C]">Record Full or Partial Installment</p>
+            {error && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className={labelClass}>Amount Received (PKR) *</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={remaining}
+                  step="any"
+                  required
+                  value={amountPKR}
+                  onChange={(e) => setAmountPKR(e.target.value)}
+                  className={`${inputClass} tabular-nums font-semibold`}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Payment Method</label>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) =>
+                    setPaymentMethod(e.target.value as 'Cash' | 'Bank Transfer' | 'Online')
+                  }
+                  className={inputClass}
+                >
+                  <option value="Cash">Cash Counter</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Online">Online / Mobile Banking</option>
+                </select>
+              </div>
+              <div>
+                <label className={labelClass}>Payment Date</label>
+                <input
+                  type="date"
+                  value={paymentDate}
+                  onChange={(e) => setPaymentDate(e.target.value)}
+                  className={`${inputClass} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Reference / Slip No</label>
+                <input
+                  value={referenceNo}
+                  onChange={(e) => setReferenceNo(e.target.value)}
+                  placeholder="Optional bank/receipt ref"
+                  className={inputClass}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelClass}>Notes (Optional)</label>
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="e.g., First installment paid by father"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onClose}
+                className="rounded-xl border border-[#D8E0EC] px-4 py-2 text-xs font-semibold text-[#475569] hover:bg-[#F6F8FC] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-xl bg-[#0077F5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0065D1] disabled:opacity-50 cursor-pointer"
+              >
+                {saving ? 'Recording...' : `Record ${formatPKR(Number(amountPKR) || 0)}`}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">
+            This invoice is completely settled (PKR 0 remaining).
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#E2E8F2] bg-white p-4">
+          <p className="mb-2 text-xs font-bold text-[#12151C]">
+            Payment History ({history.length})
+          </p>
+          {loadingHistory ? (
+            <p className="text-xs text-[#64748B]">Loading payment ledger...</p>
+          ) : history.length === 0 ? (
+            <p className="text-xs text-[#64748B]">No installment transactions recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-[#F1F5F9] text-xs">
+              {history.map((p) => (
+                <div key={p.id} className="flex items-center justify-between py-2">
+                  <div>
+                    <p className="font-semibold text-[#12151C] tabular-nums">
+                      {formatPKR(p.amountPKR)} · {p.paymentMethod}
+                    </p>
+                    <p className="text-[11px] text-[#64748B]">
+                      {p.paymentDate}
+                      {p.referenceNo ? ` · Ref: ${p.referenceNo}` : ''}
+                      {p.recordedByName ? ` · By ${p.recordedByName}` : ''}
+                    </p>
+                  </div>
+                  {p.notes && (
+                    <span className="max-w-[160px] truncate text-[11px] text-[#475569]">
+                      {p.notes}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </AdminModalShell>
   );
 };

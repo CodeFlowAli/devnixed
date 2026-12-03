@@ -1,259 +1,199 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addUtcMonths,
-  getSubscriptionActionUpdates,
-  SubscriptionRecord,
+  addDaysUtc,
+  addMonthsUtc,
+  getRemainingSubscriptionDays,
+  isSchoolApprovedAndActivated,
+  isSchoolExpiredReadOnly,
+  planSubscriptionRenewal,
+  planSubscriptionTransition,
+  resolveEffectiveSubscriptionStatus,
+  SubscriptionLifecycleSchool,
 } from './subscription-lifecycle.ts';
 
-const startDate = new Date('2026-12-02T10:00:00.000Z');
+const now = new Date('2026-12-02T10:00:00.000Z');
 
-function school(
-  updates: Partial<SubscriptionRecord> = {}
-): SubscriptionRecord {
+function makeSchool(
+  overrides: Partial<SubscriptionLifecycleSchool> = {}
+): SubscriptionLifecycleSchool {
   return {
-    status: 'Onboarding',
+    status: 'Trial',
     subscription_status: 'pending_approval',
     payment_status: 'Pending',
+    billing_cycle: 'Monthly',
     subscription_start: '2026-12-02',
     subscription_end: '2026-12-02',
-    billing_cycle: 'Monthly',
     approved_at: null,
     approved_by: null,
-    payment_verified_at: null,
-    payment_verified_by: null,
-    ...updates,
+    activated_at: null,
+    activated_by: null,
+    suspended_at: null,
+    rejection_reason: null,
+    ...overrides,
   };
 }
 
-describe('subscription lifecycle', () => {
-  it('supports one-click activation from pending_approval with custom days and avoids duplicating days on repeat', () => {
-    const pending = school();
-    const active = {
-      ...pending,
-      ...getSubscriptionActionUpdates(pending, 'activate', 'admin-1', startDate, 45, true),
-    };
-    expect(active).toMatchObject({
+describe('subscription-lifecycle engine', () => {
+  it('enforces strict Super Admin approval lock across all unapproved states', () => {
+    expect(isSchoolApprovedAndActivated(makeSchool({ subscription_status: 'pending_approval' }), now)).toBe(false);
+    expect(isSchoolApprovedAndActivated(makeSchool({ subscription_status: 'approved' }), now)).toBe(false);
+    expect(isSchoolApprovedAndActivated(makeSchool({ subscription_status: 'rejected' }), now)).toBe(false);
+    expect(isSchoolApprovedAndActivated(makeSchool({ subscription_status: 'inactive' }), now)).toBe(false);
+    expect(isSchoolApprovedAndActivated(makeSchool({ subscription_status: 'suspended', status: 'Suspended' }), now)).toBe(false);
+
+    // Unapproved schools must NEVER enter expired read-only mode
+    expect(isSchoolExpiredReadOnly(makeSchool({ subscription_status: 'pending_approval', subscription_end: '2026-01-01' }), now)).toBe(false);
+    expect(isSchoolExpiredReadOnly(makeSchool({ subscription_status: 'rejected', subscription_end: '2026-01-01' }), now)).toBe(false);
+    expect(isSchoolExpiredReadOnly(makeSchool({ subscription_status: 'inactive', subscription_end: '2026-01-01' }), now)).toBe(false);
+  });
+
+  it('activates a pending school with custom duration days and marks approved/activated metadata', () => {
+    const pending = makeSchool();
+    const res = planSubscriptionTransition({
+      school: pending,
+      action: 'activate',
+      durationDays: 45,
+      markPaid: true,
+      actorUserId: 'super-admin-1',
+      now,
+    });
+
+    expect(res.nextSubscriptionStatus).toBe('active');
+    expect(res.nextSchoolStatus).toBe('Active');
+    expect(res.nextPaymentStatus).toBe('Paid');
+    expect(res.nextSubscriptionStart).toBe('2026-12-02');
+    expect(res.nextSubscriptionEnd).toBe('2027-01-16');
+    expect(res.patch.approved_by).toBe('super-admin-1');
+    expect(res.patch.activated_by).toBe('super-admin-1');
+
+    const activated = { ...pending, ...res.patch } as SubscriptionLifecycleSchool;
+    expect(isSchoolApprovedAndActivated(activated, now)).toBe(true);
+    expect(isSchoolExpiredReadOnly(activated, now)).toBe(false);
+  });
+
+  it('immediately expires an active school when remaining days is set to 0', () => {
+    const active = makeSchool({
       status: 'Active',
       subscription_status: 'active',
       payment_status: 'Paid',
-      subscription_start: '2026-12-02',
-      subscription_end: '2027-01-16',
+      subscription_start: '2026-11-01',
+      subscription_end: '2027-01-15',
     });
-    expect(
-      getSubscriptionActionUpdates(
-        active,
-        'activate',
-        'admin-1',
-        new Date('2026-12-15T10:00:00.000Z'),
-        60
-      )
-    ).toEqual({});
 
-    const inactive = {
-      ...active,
-      ...getSubscriptionActionUpdates(active, 'deactivate', 'admin-1', startDate),
-    };
-    expect(inactive).toMatchObject({ status: 'Active', subscription_status: 'inactive' });
-
-    const reactivated = {
-      ...inactive,
-      ...getSubscriptionActionUpdates(inactive, 'activate', 'admin-1', startDate, 30),
-    };
-    expect(reactivated).toMatchObject({
-      status: 'Active',
-      subscription_status: 'active',
-      subscription_start: '2026-12-02',
-      subscription_end: '2027-01-16',
+    const zeroResult = planSubscriptionTransition({
+      school: active,
+      action: 'set_duration',
+      durationDays: 0,
+      actorUserId: 'super-admin-1',
+      now,
     });
-    expect(
-      getSubscriptionActionUpdates(reactivated, 'reactivate', 'admin-1', startDate, 30)
-    ).toEqual({});
+
+    expect(zeroResult.nextSubscriptionStatus).toBe('expired');
+    expect(zeroResult.nextSubscriptionEnd).toBe('2026-12-01');
+    const expiredSchool = { ...active, ...zeroResult.patch } as SubscriptionLifecycleSchool;
+
+    expect(resolveEffectiveSubscriptionStatus(expiredSchool, now)).toBe('expired');
+    expect(isSchoolApprovedAndActivated(expiredSchool, now)).toBe(true);
+    expect(isSchoolExpiredReadOnly(expiredSchool, now)).toBe(true);
+    expect(getRemainingSubscriptionDays(expiredSchool.subscription_end, now)).toBe(0);
   });
 
-  it('sets remaining duration from today across active or pending states and supports increases and reductions', () => {
-    const active = school({
+  it('supports increase_days, decrease_days down to 0, and exact set_expiry_date', () => {
+    const active = makeSchool({
       status: 'Active',
       subscription_status: 'active',
       payment_status: 'Paid',
-      subscription_start: '2026-11-02',
-      subscription_end: '2027-01-01',
+      subscription_start: '2026-12-01',
+      subscription_end: '2026-12-12', // 10 days remaining from 2026-12-02
     });
-    const reduced = {
-      ...active,
-      ...getSubscriptionActionUpdates(
-        active,
-        'set_duration',
-        'admin-1',
-        startDate,
-        15
-      ),
-    };
-    expect(reduced).toMatchObject({
-      subscription_start: '2026-11-02',
-      subscription_end: '2026-12-17',
-      subscription_status: 'active',
+
+    const increased = planSubscriptionTransition({
+      school: active,
+      action: 'increase_days',
+      deltaDays: 5,
+      actorUserId: 'super-admin-1',
+      now,
     });
-    expect(
-      getSubscriptionActionUpdates(reduced, 'set_duration', 'admin-1', startDate, 15)
-    ).toEqual({});
+    expect(increased.nextSubscriptionEnd).toBe('2026-12-17');
+    expect(increased.nextSubscriptionStatus).toBe('active');
 
-    const increased = getSubscriptionActionUpdates(
-      reduced,
-      'set_duration',
-      'admin-1',
-      startDate,
-      60
-    );
-    expect(increased).toMatchObject({ subscription_end: '2027-01-31' });
+    const decreasedToZero = planSubscriptionTransition({
+      school: active,
+      action: 'decrease_days',
+      deltaDays: 15,
+      actorUserId: 'super-admin-1',
+      now,
+    });
+    expect(decreasedToZero.nextSubscriptionStatus).toBe('expired');
+    expect(decreasedToZero.nextSubscriptionEnd).toBe('2026-12-01');
 
-    const pendingUpdated = getSubscriptionActionUpdates(
-      school(),
-      'set_duration',
-      'admin-1',
-      startDate,
-      90
-    );
-    expect(pendingUpdated).toMatchObject({ subscription_end: '2027-03-02' });
+    const exactPast = planSubscriptionTransition({
+      school: active,
+      action: 'set_expiry_date',
+      expiryDate: '2026-11-30',
+      actorUserId: 'super-admin-1',
+      now,
+    });
+    expect(exactPast.nextSubscriptionStatus).toBe('expired');
+    expect(exactPast.nextSubscriptionEnd).toBe('2026-11-30');
+
+    const exactFuture = planSubscriptionTransition({
+      school: { ...active, ...exactPast.patch } as SubscriptionLifecycleSchool,
+      action: 'set_expiry_date',
+      expiryDate: '2027-02-01',
+      actorUserId: 'super-admin-1',
+      now,
+    });
+    expect(exactFuture.nextSubscriptionStatus).toBe('active');
+    expect(exactFuture.nextSubscriptionEnd).toBe('2027-02-01');
   });
 
-  it('toggles payment status cleanly and restores school status when deactivating a suspended school', () => {
-    const pending = school();
-    const markedPaid = getSubscriptionActionUpdates(pending, 'toggle_payment', 'admin-1', startDate);
-    expect(markedPaid).toMatchObject({ payment_status: 'Paid' });
-
-    const markedUnpaid = getSubscriptionActionUpdates(
-      school({ payment_status: 'Paid' }),
-      'toggle_payment',
-      'admin-1',
-      startDate,
-      undefined,
-      false
-    );
-    expect(markedUnpaid).toMatchObject({ payment_status: 'Pending', payment_verified_at: null });
-
-    expect(
-      getSubscriptionActionUpdates(
-        school({
-          status: 'Suspended',
-          subscription_status: 'suspended',
-          payment_status: 'Paid',
-        }),
-        'deactivate',
-        'admin-1',
-        startDate
-      )
-    ).toMatchObject({ status: 'Active', subscription_status: 'inactive' });
+  it('supports rejecting a pending school application with a reason', () => {
+    const pending = makeSchool();
+    const rejected = planSubscriptionTransition({
+      school: pending,
+      action: 'reject',
+      reason: 'Missing registration certificate',
+      actorUserId: 'super-admin-1',
+      now,
+    });
+    expect(rejected.nextSubscriptionStatus).toBe('rejected');
+    expect(rejected.nextSchoolStatus).toBe('Suspended');
+    expect(rejected.patch.rejection_reason).toBe('Missing registration certificate');
   });
 
-  it('reactivates a suspended school and supports direct activation without blocking on approval', () => {
-    const suspended = school({
-      status: 'Suspended',
-      subscription_status: 'suspended',
-      payment_status: 'Paid',
-      subscription_start: '2026-11-02',
-      subscription_end: '2027-01-01',
-    });
-    const laterDate = new Date('2026-12-15T10:00:00.000Z');
-    const reactivated = {
-      ...suspended,
-      ...getSubscriptionActionUpdates(suspended, 'reactivate', 'admin-1', laterDate),
-    };
-    expect(reactivated).toMatchObject({
-      status: 'Active',
-      subscription_status: 'active',
-      subscription_start: '2026-11-02',
-      subscription_end: '2027-01-01',
-    });
-    expect(
-      getSubscriptionActionUpdates(reactivated, 'reactivate', 'admin-1', laterDate)
-    ).toEqual({});
+  it('renews active or expired schools and blocks renewal on unapproved schools', () => {
+    const pending = makeSchool({ subscription_status: 'pending_approval' });
+    expect(() =>
+      planSubscriptionRenewal({
+        school: pending,
+        monthsToAdd: 1,
+        actorUserId: 'super-admin-1',
+        now,
+      })
+    ).toThrow(/before initial Super Admin activation/i);
 
-    // Can activate directly even if payment toggle is kept pending
-    const activatedUnpaid = getSubscriptionActionUpdates(
-      school(),
-      'activate',
-      'admin-1',
-      startDate,
-      20,
-      false
-    );
-    expect(activatedUnpaid).toMatchObject({
+    const expired = makeSchool({
       status: 'Active',
-      subscription_status: 'active',
-      subscription_start: '2026-12-02',
-      subscription_end: '2026-12-22',
-    });
-    expect(activatedUnpaid.payment_status).toBeUndefined();
-  });
-
-  it('activates an inactive school without resetting its existing valid subscription period', () => {
-    const inactive = school({
-      status: 'Active',
-      subscription_status: 'inactive',
-      payment_status: 'Paid',
-      subscription_start: '2026-11-02',
-      subscription_end: '2027-01-01',
-    });
-
-    expect(
-      getSubscriptionActionUpdates(
-        inactive,
-        'activate',
-        'admin-1',
-        new Date('2026-12-15T10:00:00.000Z'),
-        60
-      )
-    ).toEqual({
-      subscription_status: 'active',
-      status: 'Active',
-      approved_at: '2026-12-15T10:00:00.000Z',
-      approved_by: 'admin-1',
-    });
-  });
-
-  it('allows reactivating an expired suspended subscription with fresh duration days', () => {
-    const expiredSuspension = school({
-      status: 'Suspended',
-      subscription_status: 'suspended',
+      subscription_status: 'expired',
       payment_status: 'Paid',
       subscription_start: '2026-09-01',
-      subscription_end: '2026-12-01',
+      subscription_end: '2026-11-20',
     });
-
-    const reactivated = getSubscriptionActionUpdates(
-      expiredSuspension,
-      'reactivate',
-      'admin-1',
-      startDate,
-      30
-    );
-    expect(reactivated).toMatchObject({
-      status: 'Active',
-      subscription_status: 'active',
-      subscription_start: '2026-12-02',
-      subscription_end: '2027-01-01',
+    const renewed = planSubscriptionRenewal({
+      school: expired,
+      monthsToAdd: 3,
+      billingCycle: 'Monthly',
+      actorUserId: 'super-admin-1',
+      now,
     });
+    expect(renewed.nextSubscriptionStatus).toBe('active');
+    expect(renewed.nextPaymentStatus).toBe('Paid');
+    expect(renewed.nextSubscriptionEnd).toBe('2027-03-02');
   });
 
-  it('reactivates an expired subscription from today instead of extending its old expiry', () => {
-    const expired = school({
-      status: 'Active',
-      subscription_status: 'active',
-      payment_status: 'Paid',
-      subscription_start: '2026-09-01',
-      subscription_end: '2026-12-01',
-    });
-    expect(
-      getSubscriptionActionUpdates(expired, 'activate', 'admin-1', startDate, 30)
-    ).toMatchObject({
-      subscription_start: '2026-12-02',
-      subscription_end: '2027-01-01',
-      subscription_status: 'active',
-    });
-  });
-
-  it('clamps calendar renewals to the last valid day of the target month', () => {
-    expect(addUtcMonths('2026-01-31', 1)).toBe('2026-02-28');
-    expect(addUtcMonths('2028-01-31', 1)).toBe('2028-02-29');
+  it('computes UTC date offsets accurately', () => {
+    expect(addDaysUtc('2026-12-02', 30)).toBe('2027-01-01');
+    expect(addMonthsUtc('2026-12-02', 1)).toBe('2027-01-02');
   });
 });

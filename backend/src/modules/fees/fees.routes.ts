@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getSupabaseClient } from '../../config/supabase.ts';
-import { authenticate, requirePermission, requireTenantContext } from '../../middleware/auth.ts';
+import {
+  authenticate,
+  requireActiveWriteSubscription,
+  requirePermission,
+  requireTenantContext,
+} from '../../middleware/auth.ts';
 import { validateBody } from '../../middleware/security.ts';
 import { recordAuditLog } from '../../services/audit.service.ts';
 import { AuthRequest } from '../../types/express.ts';
@@ -14,7 +19,7 @@ import {
 } from '../../utils/errors.ts';
 
 const createFeeStructureSchema = z.object({
-  className: z.string().min(1).max(60),
+  className: z.string().trim().min(1).max(60),
   feeType: z.enum([
     'Monthly Tuition',
     'Admission Fee',
@@ -29,11 +34,11 @@ const createFeeStructureSchema = z.object({
 });
 
 const createFeeRecordSchema = z.object({
-  receiptNo: z.string().min(1).max(60),
+  receiptNo: z.string().trim().min(1).max(60),
   studentId: z.string().uuid(),
-  studentName: z.string().min(1).max(140),
-  className: z.string().min(1).max(60),
-  month: z.string().min(1).max(40),
+  studentName: z.string().trim().min(1).max(140),
+  className: z.string().trim().min(1).max(60),
+  month: z.string().trim().min(1).max(40),
   totalFee: z.number().int().min(0),
   discountPKR: z.number().int().min(0).default(0),
   lateFinePKR: z.number().int().min(0).default(0),
@@ -41,21 +46,40 @@ const createFeeRecordSchema = z.object({
   paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Online']).default('Cash'),
   paymentDate: z.string().optional(),
   status: z.enum(['Paid', 'Partial', 'Pending', 'Free']).optional(),
+  idempotencyKey: z.string().max(120).optional(),
+});
+
+const updateFeeRecordSchema = z.object({
+  month: z.string().trim().min(1).max(40).optional(),
+  totalFee: z.number().int().min(0).optional(),
+  discountPKR: z.number().int().min(0).optional(),
+  lateFinePKR: z.number().int().min(0).optional(),
+  paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Online']).optional(),
+  status: z.enum(['Paid', 'Partial', 'Pending', 'Free']).optional(),
+});
+
+const recordPartialPaymentSchema = z.object({
+  amountPKR: z.number().int().min(1, 'Payment amount must be greater than 0.'),
+  paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Online']).default('Cash'),
+  paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  referenceNo: z.string().max(80).optional().default(''),
+  notes: z.string().max(300).optional().default(''),
+  idempotencyKey: z.string().max(120).optional(),
 });
 
 const createIncomeSchema = z.object({
-  receiptNo: z.string().min(1).max(60),
-  title: z.string().min(2).max(160),
+  receiptNo: z.string().trim().min(1).max(60),
+  title: z.string().trim().min(2).max(160),
   category: z.enum(['Fee Income', 'Admission Income', 'Books & Uniform', 'Other Income']),
   amountPKR: z.number().int().min(0),
   date: z.string().optional(),
-  receivedFrom: z.string().min(2).max(140),
+  receivedFrom: z.string().trim().min(2).max(140),
   paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Online']).default('Cash'),
 });
 
 const createExpenseSchema = z.object({
-  voucherNo: z.string().min(1).max(60),
-  title: z.string().min(2).max(160),
+  voucherNo: z.string().trim().min(1).max(60),
+  title: z.string().trim().min(2).max(160),
   category: z.enum([
     'Staff Salaries',
     'Teacher Salaries',
@@ -68,7 +92,7 @@ const createExpenseSchema = z.object({
   ]),
   amountPKR: z.number().int().min(0),
   date: z.string().optional(),
-  paidTo: z.string().min(2).max(140),
+  paidTo: z.string().trim().min(2).max(140),
   status: z.enum(['Paid', 'Pending']).default('Paid'),
   notes: z.string().max(400).optional().default(''),
 });
@@ -124,6 +148,46 @@ async function syncFeePaymentToIncome(params: {
   return data || null;
 }
 
+async function insertFeePaymentLedgerRow(params: {
+  schoolId: string;
+  feeRecordId: string;
+  studentId: string;
+  amountPKR: number;
+  paymentMethod: string;
+  paymentDate: string;
+  referenceNo?: string;
+  notes?: string;
+  idempotencyKey?: string;
+  recordedBy: string;
+}): Promise<Record<string, unknown> | null> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('fee_payments')
+    .insert({
+      school_id: params.schoolId,
+      fee_record_id: params.feeRecordId,
+      student_id: params.studentId,
+      amount_pkr: params.amountPKR,
+      payment_method: params.paymentMethod,
+      payment_date: params.paymentDate,
+      reference_no: params.referenceNo || null,
+      notes: params.notes || '',
+      idempotency_key: params.idempotencyKey || null,
+      recorded_by: params.recordedBy,
+    })
+    .select('*')
+    .single();
+
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') {
+      // Migration 008 not applied yet — degrade gracefully without failing payment collection
+      return null;
+    }
+    throw sanitizePostgrestError(error);
+  }
+  return data as Record<string, unknown>;
+}
+
 export const feesRouter = Router();
 feesRouter.use(authenticate, requireTenantContext);
 
@@ -166,19 +230,21 @@ feesRouter.get('/', async (req: AuthRequest, res, next) => {
 
 feesRouter.post(
   '/',
+  requireActiveWriteSubscription,
   requirePermission('fees'),
   validateBody(createFeeRecordSchema),
   async (req: AuthRequest, res, next) => {
     try {
-      const b = req.body;
+      const b = req.body as z.infer<typeof createFeeRecordSchema>;
       const supabase = getSupabaseClient();
+      const schoolId = req.activeSchoolId!;
 
       // Verify student belongs strictly to this school
       const { data: student } = await supabase
         .from('students')
         .select('id')
         .eq('id', b.studentId)
-        .eq('school_id', req.activeSchoolId!)
+        .eq('school_id', schoolId)
         .maybeSingle();
 
       if (!student) {
@@ -189,10 +255,35 @@ feesRouter.post(
         );
       }
 
+      // Check duplicate receipt_no for idempotency / replay safety
+      const { data: existingReceipt } = await supabase
+        .from('fee_records')
+        .select('*')
+        .eq('school_id', schoolId)
+        .eq('receipt_no', b.receiptNo)
+        .maybeSingle();
+
+      if (existingReceipt) {
+        throw new AppError(
+          409,
+          'DUPLICATE_RECEIPT_NO',
+          `Fee voucher "${b.receiptNo}" already exists for this school.`
+        );
+      }
+
       const isFree = b.status === 'Free';
-      const discount = isFree ? b.totalFee : b.discountPKR;
+      const discount = isFree ? b.totalFee : Math.min(b.totalFee, b.discountPKR);
       const netTotal = Math.max(0, b.totalFee - discount + b.lateFinePKR);
       const paidAmount = isFree ? 0 : b.paidAmount;
+
+      if (!isFree && paidAmount > netTotal) {
+        throw new AppError(
+          400,
+          'OVERPAYMENT_NOT_ALLOWED',
+          `Initial paid amount (PKR ${paidAmount}) cannot exceed net invoice total (PKR ${netTotal}).`
+        );
+      }
+
       const dueAmount = isFree ? 0 : Math.max(0, netTotal - paidAmount);
       const status = isFree
         ? 'Free'
@@ -206,7 +297,7 @@ feesRouter.post(
       let { data, error } = await supabase
         .from('fee_records')
         .insert({
-          school_id: req.activeSchoolId!,
+          school_id: schoolId,
           receipt_no: b.receiptNo,
           student_id: b.studentId,
           student_name: b.studentName,
@@ -228,7 +319,7 @@ feesRouter.post(
         const retry = await supabase
           .from('fee_records')
           .insert({
-            school_id: req.activeSchoolId!,
+            school_id: schoolId,
             receipt_no: b.receiptNo,
             student_id: b.studentId,
             student_name: b.studentName,
@@ -251,21 +342,36 @@ feesRouter.post(
 
       if (error || !data) throw sanitizePostgrestError(error);
 
+      if (paidAmount > 0) {
+        await insertFeePaymentLedgerRow({
+          schoolId,
+          feeRecordId: data.id,
+          studentId: b.studentId,
+          amountPKR: paidAmount,
+          paymentMethod: b.paymentMethod,
+          paymentDate,
+          referenceNo: b.receiptNo,
+          notes: 'Initial payment recorded on invoice creation',
+          idempotencyKey: b.idempotencyKey,
+          recordedBy: req.user!.id,
+        });
+      }
+
       const { error: stFeeErr } = await supabase
         .from('students')
         .update({ fee_status: status })
         .eq('id', b.studentId)
-        .eq('school_id', req.activeSchoolId!);
+        .eq('school_id', schoolId);
       if (stFeeErr?.code === '23514' && status === 'Free') {
         await supabase
           .from('students')
           .update({ fee_status: 'Paid' })
           .eq('id', b.studentId)
-          .eq('school_id', req.activeSchoolId!);
+          .eq('school_id', schoolId);
       }
 
       const syncedIncome = await syncFeePaymentToIncome({
-        schoolId: req.activeSchoolId!,
+        schoolId,
         receiptNo: data.receipt_no,
         studentName: data.student_name,
         className: data.class_name,
@@ -276,7 +382,7 @@ feesRouter.post(
       });
 
       await recordAuditLog({
-        schoolId: req.activeSchoolId!,
+        schoolId,
         actorUserId: req.user!.id,
         actorName: req.user!.fullName,
         actorRole: req.activeMembership?.roleName || 'Accountant',
@@ -284,6 +390,13 @@ feesRouter.post(
         action: `Created fee receipt ${data.receipt_no} for ${data.student_name} (${status})`,
         targetEntity: 'fee_record',
         targetId: data.id,
+        newValue: {
+          receiptNo: data.receipt_no,
+          totalFee: data.total_fee,
+          paidAmount: data.paid_amount,
+          dueAmount: data.due_amount,
+          status: data.status,
+        },
         req,
       });
 
@@ -294,17 +407,309 @@ feesRouter.post(
   }
 );
 
-feesRouter.post(
-  '/:id/mark-paid',
+// Edit Invoice (recalculates netTotal, dueAmount & status cleanly without corrupting paidAmount)
+feesRouter.patch(
+  '/:id',
+  requireActiveWriteSubscription,
   requirePermission('fees'),
+  validateBody(updateFeeRecordSchema),
   async (req: AuthRequest, res, next) => {
     try {
       const supabase = getSupabaseClient();
+      const schoolId = req.activeSchoolId!;
+      const b = req.body as z.infer<typeof updateFeeRecordSchema>;
+
       const { data: existing, error: findErr } = await supabase
         .from('fee_records')
         .select('*')
         .eq('id', req.params.id)
-        .eq('school_id', req.activeSchoolId!)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+
+      if (findErr) throw sanitizePostgrestError(findErr);
+      if (!existing) throw new AppError(404, 'FEE_NOT_FOUND', 'Fee record not found.');
+
+      const nextTotal = b.totalFee !== undefined ? b.totalFee : Number(existing.total_fee || 0);
+      const nextDiscount =
+        b.discountPKR !== undefined ? b.discountPKR : Number(existing.discount_pkr || 0);
+      const nextFine =
+        b.lateFinePKR !== undefined ? b.lateFinePKR : Number(existing.late_fine_pkr || 0);
+      const currentPaid = Number(existing.paid_amount || 0);
+      const isFree = b.status === 'Free';
+      const effectiveDiscount = isFree ? nextTotal : Math.min(nextTotal, nextDiscount);
+      const netTotal = Math.max(0, nextTotal - effectiveDiscount + nextFine);
+
+      if (!isFree && currentPaid > netTotal) {
+        throw new AppError(
+          400,
+          'INVALID_INVOICE_ADJUSTMENT',
+          `Adjusted net total (PKR ${netTotal}) cannot be lower than the amount already paid (PKR ${currentPaid}).`
+        );
+      }
+
+      const nextDue = isFree ? 0 : Math.max(0, netTotal - currentPaid);
+      const nextStatus = isFree
+        ? 'Free'
+        : nextDue === 0
+        ? 'Paid'
+        : currentPaid > 0
+        ? 'Partial'
+        : 'Pending';
+
+      const { data, error } = await supabase
+        .from('fee_records')
+        .update({
+          month: b.month ?? existing.month,
+          total_fee: nextTotal,
+          discount_pkr: effectiveDiscount,
+          late_fine_pkr: nextFine,
+          due_amount: nextDue,
+          payment_method: b.paymentMethod ?? existing.payment_method,
+          status: nextStatus,
+        })
+        .eq('id', existing.id)
+        .eq('school_id', schoolId)
+        .select('*')
+        .single();
+
+      if (error || !data) throw sanitizePostgrestError(error);
+
+      await supabase
+        .from('students')
+        .update({ fee_status: nextStatus === 'Free' ? 'Paid' : nextStatus })
+        .eq('id', existing.student_id)
+        .eq('school_id', schoolId);
+
+      await recordAuditLog({
+        schoolId,
+        actorUserId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.activeMembership?.roleName || 'Accountant',
+        module: 'Fees',
+        action: `Updated fee invoice ${existing.receipt_no} (${nextStatus})`,
+        targetEntity: 'fee_record',
+        targetId: existing.id,
+        oldValue: {
+          totalFee: existing.total_fee,
+          discountPKR: existing.discount_pkr,
+          lateFinePKR: existing.late_fine_pkr,
+          dueAmount: existing.due_amount,
+          status: existing.status,
+        },
+        newValue: {
+          totalFee: data.total_fee,
+          discountPKR: data.discount_pkr,
+          lateFinePKR: data.late_fine_pkr,
+          dueAmount: data.due_amount,
+          status: data.status,
+        },
+        req,
+      });
+
+      sendSuccess(res, data, 'Fee invoice updated.');
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// Payment History for a specific Fee Record (strictly tenant-scoped + parent/student scoped)
+feesRouter.get('/:id/payments', async (req: AuthRequest, res, next) => {
+  try {
+    const supabase = getSupabaseClient();
+    const schoolId = req.activeSchoolId!;
+    const { data: feeRow, error: feeErr } = await supabase
+      .from('fee_records')
+      .select('id, student_id')
+      .eq('id', req.params.id)
+      .eq('school_id', schoolId)
+      .maybeSingle();
+
+    if (feeErr) throw sanitizePostgrestError(feeErr);
+    if (!feeRow) throw new AppError(404, 'FEE_NOT_FOUND', 'Fee record not found.');
+
+    const role = req.activeMembership?.roleName;
+    if (!req.isSuperAdmin && (role === 'Parent' || role === 'Student')) {
+      if (!(req.activeMembership?.linkedStudentIds || []).includes(String(feeRow.student_id))) {
+        throw new AppError(403, 'FORBIDDEN', 'You can only view payment history for your linked student.');
+      }
+    }
+
+    const { data, error } = await supabase
+      .from('fee_payments')
+      .select('*')
+      .eq('school_id', schoolId)
+      .eq('fee_record_id', feeRow.id)
+      .order('payment_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (error && (error.code === '42P01' || error.code === 'PGRST205')) {
+      return sendSuccess(res, []);
+    }
+    if (error) throw sanitizePostgrestError(error);
+    sendSuccess(res, data || []);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Record Partial or Full Payment against an Invoice (with Overpayment & Idempotency Protection)
+feesRouter.post(
+  '/:id/payments',
+  requireActiveWriteSubscription,
+  requirePermission('fees'),
+  validateBody(recordPartialPaymentSchema),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const supabase = getSupabaseClient();
+      const schoolId = req.activeSchoolId!;
+      const b = req.body as z.infer<typeof recordPartialPaymentSchema>;
+
+      const { data: existing, error: findErr } = await supabase
+        .from('fee_records')
+        .select('*')
+        .eq('id', req.params.id)
+        .eq('school_id', schoolId)
+        .maybeSingle();
+
+      if (findErr) throw sanitizePostgrestError(findErr);
+      if (!existing) throw new AppError(404, 'FEE_NOT_FOUND', 'Fee record not found.');
+
+      // Idempotency check if client supplied an idempotencyKey
+      if (b.idempotencyKey) {
+        const { data: dupPayment, error: dupErr } = await supabase
+          .from('fee_payments')
+          .select('*')
+          .eq('school_id', schoolId)
+          .eq('idempotency_key', b.idempotencyKey)
+          .maybeSingle();
+
+        if (!dupErr && dupPayment) {
+          return sendSuccess(
+            res,
+            { ...existing, payment: dupPayment, deduplicated: true },
+            'Payment already recorded for this idempotency key.'
+          );
+        }
+      }
+
+      const netTotal = Math.max(
+        0,
+        Number(existing.total_fee || 0) -
+          Number(existing.discount_pkr || 0) +
+          Number(existing.late_fine_pkr || 0)
+      );
+      const currentPaid = Number(existing.paid_amount || 0);
+      const currentDue = Math.max(0, netTotal - currentPaid);
+
+      if (currentDue <= 0 || existing.status === 'Paid' || existing.status === 'Free') {
+        throw new AppError(
+          409,
+          'INVOICE_ALREADY_PAID',
+          'This fee invoice has no remaining balance due.'
+        );
+      }
+
+      if (b.amountPKR > currentDue) {
+        throw new AppError(
+          400,
+          'OVERPAYMENT_NOT_ALLOWED',
+          `Payment of PKR ${b.amountPKR} exceeds remaining balance due (PKR ${currentDue}).`
+        );
+      }
+
+      const paymentDate = b.paymentDate || new Date().toISOString().slice(0, 10);
+      const newPaid = currentPaid + b.amountPKR;
+      const newDue = Math.max(0, netTotal - newPaid);
+      const nextStatus = newDue === 0 ? 'Paid' : 'Partial';
+
+      const paymentRow = await insertFeePaymentLedgerRow({
+        schoolId,
+        feeRecordId: existing.id,
+        studentId: existing.student_id,
+        amountPKR: b.amountPKR,
+        paymentMethod: b.paymentMethod,
+        paymentDate,
+        referenceNo: b.referenceNo || existing.receipt_no,
+        notes: b.notes,
+        idempotencyKey: b.idempotencyKey,
+        recordedBy: req.user!.id,
+      });
+
+      const { data: updatedFee, error: updErr } = await supabase
+        .from('fee_records')
+        .update({
+          paid_amount: newPaid,
+          due_amount: newDue,
+          status: nextStatus,
+          payment_method: b.paymentMethod,
+          payment_date: paymentDate,
+        })
+        .eq('id', existing.id)
+        .eq('school_id', schoolId)
+        .select('*')
+        .single();
+
+      if (updErr || !updatedFee) throw sanitizePostgrestError(updErr);
+
+      await supabase
+        .from('students')
+        .update({ fee_status: nextStatus })
+        .eq('id', existing.student_id)
+        .eq('school_id', schoolId);
+
+      const syncedIncome = await syncFeePaymentToIncome({
+        schoolId,
+        receiptNo: existing.receipt_no,
+        studentName: existing.student_name,
+        className: existing.class_name,
+        month: existing.month,
+        amountPKR: newPaid,
+        date: paymentDate,
+        paymentMethod: b.paymentMethod,
+      });
+
+      await recordAuditLog({
+        schoolId,
+        actorUserId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.activeMembership?.roleName || 'Accountant',
+        module: 'Fees',
+        action: `Recorded PKR ${b.amountPKR} payment for ${existing.receipt_no} (${nextStatus}, remaining PKR ${newDue})`,
+        targetEntity: 'fee_record',
+        targetId: existing.id,
+        oldValue: { paidAmount: currentPaid, dueAmount: currentDue, status: existing.status },
+        newValue: { paidAmount: newPaid, dueAmount: newDue, status: nextStatus, installment: b.amountPKR },
+        req,
+      });
+
+      sendSuccess(
+        res,
+        { ...updatedFee, payment: paymentRow, syncedIncome },
+        nextStatus === 'Paid'
+          ? 'Final payment recorded. Invoice is now fully paid.'
+          : `Partial payment of PKR ${b.amountPKR.toLocaleString()} recorded. Remaining balance: PKR ${newDue.toLocaleString()}.`,
+        201
+      );
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+feesRouter.post(
+  '/:id/mark-paid',
+  requireActiveWriteSubscription,
+  requirePermission('fees'),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const supabase = getSupabaseClient();
+      const schoolId = req.activeSchoolId!;
+      const { data: existing, error: findErr } = await supabase
+        .from('fee_records')
+        .select('*')
+        .eq('id', req.params.id)
+        .eq('school_id', schoolId)
         .maybeSingle();
 
       if (findErr) throw sanitizePostgrestError(findErr);
@@ -312,8 +717,12 @@ feesRouter.post(
 
       const netTotal = Math.max(
         0,
-        existing.total_fee - (existing.discount_pkr || 0) + (existing.late_fine_pkr || 0)
+        Number(existing.total_fee || 0) -
+          Number(existing.discount_pkr || 0) +
+          Number(existing.late_fine_pkr || 0)
       );
+      const currentPaid = Number(existing.paid_amount || 0);
+      const remainingToCollect = Math.max(0, netTotal - currentPaid);
       const today = new Date().toISOString().slice(0, 10);
 
       const { data, error } = await supabase
@@ -325,20 +734,34 @@ feesRouter.post(
           payment_date: today,
         })
         .eq('id', existing.id)
-        .eq('school_id', req.activeSchoolId!)
+        .eq('school_id', schoolId)
         .select('*')
         .single();
 
       if (error || !data) throw sanitizePostgrestError(error);
 
+      if (remainingToCollect > 0) {
+        await insertFeePaymentLedgerRow({
+          schoolId,
+          feeRecordId: existing.id,
+          studentId: existing.student_id,
+          amountPKR: remainingToCollect,
+          paymentMethod: existing.payment_method || 'Cash',
+          paymentDate: today,
+          referenceNo: existing.receipt_no,
+          notes: 'Settled remaining balance via Mark Paid',
+          recordedBy: req.user!.id,
+        });
+      }
+
       await supabase
         .from('students')
         .update({ fee_status: 'Paid' })
         .eq('id', existing.student_id)
-        .eq('school_id', req.activeSchoolId!);
+        .eq('school_id', schoolId);
 
       const syncedIncome = await syncFeePaymentToIncome({
-        schoolId: req.activeSchoolId!,
+        schoolId,
         receiptNo: existing.receipt_no,
         studentName: existing.student_name,
         className: existing.class_name,
@@ -349,7 +772,7 @@ feesRouter.post(
       });
 
       await recordAuditLog({
-        schoolId: req.activeSchoolId!,
+        schoolId,
         actorUserId: req.user!.id,
         actorName: req.user!.fullName,
         actorRole: req.activeMembership?.roleName || 'Accountant',
@@ -357,6 +780,8 @@ feesRouter.post(
         action: `Marked fee receipt ${existing.receipt_no} as Paid`,
         targetEntity: 'fee_record',
         targetId: existing.id,
+        oldValue: { paidAmount: currentPaid, dueAmount: existing.due_amount, status: existing.status },
+        newValue: { paidAmount: netTotal, dueAmount: 0, status: 'Paid' },
         req,
       });
 
@@ -385,6 +810,7 @@ feesRouter.get('/structures', async (req: AuthRequest, res, next) => {
 
 feesRouter.post(
   '/structures',
+  requireActiveWriteSubscription,
   requirePermission('fees'),
   validateBody(createFeeStructureSchema),
   async (req: AuthRequest, res, next) => {
@@ -412,6 +838,7 @@ feesRouter.post(
 
 feesRouter.patch(
   '/structures/:id',
+  requireActiveWriteSubscription,
   requirePermission('fees'),
   validateBody(createFeeStructureSchema.partial()),
   async (req: AuthRequest, res, next) => {
@@ -443,6 +870,7 @@ feesRouter.patch(
 
 feesRouter.delete(
   '/structures/:id',
+  requireActiveWriteSubscription,
   requirePermission('fees'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -461,23 +889,28 @@ feesRouter.delete(
 );
 
 // Incomes & Expenses
-feesRouter.get('/incomes', requirePermission('fees', 'expenses'), async (req: AuthRequest, res, next) => {
-  try {
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase
-      .from('incomes')
-      .select('*')
-      .eq('school_id', req.activeSchoolId!)
-      .order('date', { ascending: false });
-    if (error) throw sanitizePostgrestError(error);
-    sendSuccess(res, data || []);
-  } catch (err) {
-    next(err);
+feesRouter.get(
+  '/incomes',
+  requirePermission('fees', 'expenses'),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase
+        .from('incomes')
+        .select('*')
+        .eq('school_id', req.activeSchoolId!)
+        .order('date', { ascending: false });
+      if (error) throw sanitizePostgrestError(error);
+      sendSuccess(res, data || []);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 feesRouter.post(
   '/incomes',
+  requireActiveWriteSubscription,
   requirePermission('fees', 'expenses'),
   validateBody(createIncomeSchema),
   async (req: AuthRequest, res, next) => {
@@ -506,23 +939,28 @@ feesRouter.post(
   }
 );
 
-feesRouter.get('/expenses', requirePermission('expenses'), async (req: AuthRequest, res, next) => {
-  try {
-    const supabase = getSupabaseClient();
-    const { data, error } = await supabase
-      .from('expenses')
-      .select('*')
-      .eq('school_id', req.activeSchoolId!)
-      .order('date', { ascending: false });
-    if (error) throw sanitizePostgrestError(error);
-    sendSuccess(res, data || []);
-  } catch (err) {
-    next(err);
+feesRouter.get(
+  '/expenses',
+  requirePermission('expenses'),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const supabase = getSupabaseClient();
+      const { data, error } = await supabase
+        .from('expenses')
+        .select('*')
+        .eq('school_id', req.activeSchoolId!)
+        .order('date', { ascending: false });
+      if (error) throw sanitizePostgrestError(error);
+      sendSuccess(res, data || []);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 feesRouter.post(
   '/expenses',
+  requireActiveWriteSubscription,
   requirePermission('expenses'),
   validateBody(createExpenseSchema),
   async (req: AuthRequest, res, next) => {
@@ -554,6 +992,7 @@ feesRouter.post(
 
 feesRouter.patch(
   '/expenses/:id/toggle-status',
+  requireActiveWriteSubscription,
   requirePermission('expenses'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -585,6 +1024,7 @@ feesRouter.patch(
 
 feesRouter.delete(
   '/incomes/:id',
+  requireActiveWriteSubscription,
   requirePermission('fees', 'expenses'),
   async (req: AuthRequest, res, next) => {
     try {
@@ -604,6 +1044,7 @@ feesRouter.delete(
 
 feesRouter.delete(
   '/expenses/:id',
+  requireActiveWriteSubscription,
   requirePermission('expenses'),
   async (req: AuthRequest, res, next) => {
     try {

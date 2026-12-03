@@ -356,3 +356,121 @@ export function buildAnnouncementEmail(params: {
   return { subject, html, text };
 }
 
+export function buildSuperAdminNewSchoolAlertEmail(params: {
+  schoolName: string;
+  ownerName: string;
+  ownerEmail: string;
+  ownerPhone?: string;
+  city: string;
+  plan: string;
+  registeredAt: string;
+  dashboardUrl: string;
+}) {
+  const subject = `New School Registration Pending Approval: ${params.schoolName} — DevNixEdu`;
+  const html = wrapLayout(
+    subject,
+    `${params.schoolName} (${params.city}) registered and awaits Super Admin approval.`,
+    `<h2 style="margin:0 0 12px;font-size:22px;color:#12151C;">New School Signup — Approval Required</h2>
+     <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+       A new school has registered on DevNixEdu and is currently in <strong>PENDING APPROVAL</strong> status. No panel access is granted until you explicitly approve and activate the school.
+     </p>
+     <div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:12px;padding:16px;margin:16px 0;font-size:13px;color:#12151C;line-height:1.8;">
+       <div><strong>School Name:</strong> ${escapeHtml(params.schoolName)}</div>
+       <div><strong>City:</strong> ${escapeHtml(params.city)}</div>
+       <div><strong>Owner / Principal:</strong> ${escapeHtml(params.ownerName)}</div>
+       <div><strong>Owner Email:</strong> ${escapeHtml(params.ownerEmail)}</div>
+       <div><strong>Phone:</strong> ${escapeHtml(params.ownerPhone || 'Not provided')}</div>
+       <div><strong>Requested Plan:</strong> ${escapeHtml(params.plan)}</div>
+       <div><strong>Registered At:</strong> ${escapeHtml(params.registeredAt)}</div>
+     </div>
+     ${ctaButton('Review & Approve in Super Admin Panel', params.dashboardUrl)}`
+  );
+  const text = `New School Registration Pending Approval\nSchool: ${params.schoolName}\nCity: ${params.city}\nOwner: ${params.ownerName}\nEmail: ${params.ownerEmail}\nPhone: ${params.ownerPhone || 'Not provided'}\nPlan: ${params.plan}\nRegistered: ${params.registeredAt}\nReview at: ${params.dashboardUrl}`;
+  return { subject, html, text };
+}
+
+export function buildSubscriptionExpiryReminderEmail(params: {
+  recipientName: string;
+  schoolName: string;
+  planName: string;
+  daysRemaining: number;
+  subscriptionEnd: string;
+  loginUrl: string;
+}) {
+  const dayLabel = params.daysRemaining === 1 ? '1 day' : `${params.daysRemaining} days`;
+  const subject = `Action Required: ${params.schoolName} subscription expires in ${dayLabel}`;
+  const html = wrapLayout(
+    subject,
+    `Your DevNixEdu subscription expires on ${params.subscriptionEnd}.`,
+    `<h2 style="margin:0 0 12px;font-size:22px;color:#12151C;">Subscription Expiring in ${escapeHtml(dayLabel)}</h2>
+     <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+       Hello <strong>${escapeHtml(params.recipientName)}</strong>, your <strong>${escapeHtml(params.planName)}</strong> subscription for <strong>${escapeHtml(params.schoolName)}</strong> is scheduled to expire on <strong>${escapeHtml(params.subscriptionEnd)}</strong>.
+     </p>
+     <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:12px;padding:16px;margin:16px 0;font-size:13px;color:#7F1D1D;line-height:1.7;">
+       <div><strong>School:</strong> ${escapeHtml(params.schoolName)}</div>
+       <div><strong>Current Plan:</strong> ${escapeHtml(params.planName)}</div>
+       <div><strong>Expiry Date:</strong> ${escapeHtml(params.subscriptionEnd)} (${escapeHtml(dayLabel)} remaining)</div>
+     </div>
+     <p style="margin:0 0 12px;font-size:13px;color:#475569;">
+       After expiry, your School Admin Panel will switch to restricted read-only mode until renewed. Please contact DevNixEdu billing to renew seamlessly without data loss.
+     </p>
+     ${ctaButton('Open School Admin Panel', params.loginUrl)}`
+  );
+  const text = `Hello ${params.recipientName},\n\nYour ${params.planName} subscription for ${params.schoolName} expires on ${params.subscriptionEnd} (${dayLabel} remaining).\nRenew before expiry to avoid read-only mode.\nPortal: ${params.loginUrl}`;
+  return { subject, html, text };
+}
+
+export function buildSuperAdminActionNoticeEmail(params: {
+  recipientName: string;
+  schoolName: string;
+  actionTitle: string;
+  summary: string;
+  details: string[];
+  loginUrl: string;
+}) {
+  const subject = `${params.actionTitle} — ${params.schoolName} (DevNixEdu)`;
+  const listHtml = params.details
+    .map((d) => `<div style="margin:2px 0;">• ${escapeHtml(d)}</div>`)
+    .join('');
+  const html = wrapLayout(
+    subject,
+    params.summary,
+    `<h2 style="margin:0 0 12px;font-size:22px;color:#12151C;">${escapeHtml(params.actionTitle)}</h2>
+     <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+       Hello <strong>${escapeHtml(params.recipientName)}</strong>, ${escapeHtml(params.summary)}
+     </p>
+     ${
+       params.details.length > 0
+         ? `<div style="background:#F8FAFC;border:1px solid #CBD5E1;border-radius:12px;padding:16px;margin:16px 0;font-size:13px;color:#12151C;line-height:1.7;">${listHtml}</div>`
+         : ''
+     }
+     ${ctaButton('View School Portal', params.loginUrl)}`
+  );
+  const text = `Hello ${params.recipientName},\n\n${params.actionTitle}\n${params.summary}\n${params.details.map((d) => `- ${d}`).join('\n')}\n\nPortal: ${params.loginUrl}`;
+  return { subject, html, text };
+}
+
+export function buildEmailChangeVerificationEmail(params: {
+  fullName: string;
+  newEmail: string;
+  otpCode: string;
+  expiresMinutes: number;
+}) {
+  const subject = `${params.otpCode} — Confirm your new DevNixEdu email address`;
+  const html = wrapLayout(
+    subject,
+    'Verify your new email address on DevNixEdu.',
+    `<h2 style="margin:0 0 12px;font-size:22px;color:#12151C;">Confirm Email Change</h2>
+     <p style="margin:0 0 14px;font-size:14px;line-height:1.6;color:#475569;">
+       Hello <strong>${escapeHtml(params.fullName)}</strong>, enter this 6-digit verification code to confirm changing your account email to <strong>${escapeHtml(params.newEmail)}</strong>:
+     </p>
+     <div style="background:#EEF4FF;border:1px solid #BFDBFE;border-radius:14px;padding:22px;margin:20px 0;text-align:center;">
+       <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:0.3em;color:#0F172A;">${escapeHtml(params.otpCode)}</div>
+     </div>
+     <p style="margin:0;font-size:12px;color:#64748B;">Expires in ${params.expiresMinutes} minutes. If you did not request this email change, ignore this email.</p>`
+  );
+  const text = `Hello ${params.fullName},\n\nConfirm changing your DevNixEdu email to ${params.newEmail} using code: ${params.otpCode}\nExpires in ${params.expiresMinutes} minutes.`;
+  return { subject, html, text };
+}
+
+

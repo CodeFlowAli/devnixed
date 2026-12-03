@@ -68,9 +68,15 @@ const rawEnvSchema = z.object({
     .transform((v) => v.toLowerCase() === 'true'),
 
   SUPER_ADMIN_EMAIL: z.string().optional().default(''),
+  SUPER_ADMIN_ALERT_EMAIL: z.string().optional().default(''),
   SUPER_ADMIN_PASSWORD: z.string().optional().default(''),
   SUPER_ADMIN_NAME: z.string().optional().default('DevNixEdu Super Admin'),
   SUPER_ADMIN_PHONE: z.string().optional().default('+92 300 0000000'),
+  SUPER_ADMIN_WHATSAPP_TO: z.string().optional().default(''),
+  WHATSAPP_API_TOKEN: z.string().optional().default(''),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  WHATSAPP_API_VERSION: z.string().optional().default('v20.0'),
+  SUBSCRIPTION_REMINDER_INTERVAL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
 });
 
 const parsed = rawEnvSchema.safeParse(process.env);

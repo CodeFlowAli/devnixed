@@ -40,7 +40,9 @@ import {
   SchoolStatus,
   SchoolTenant,
   SubscriptionAdminAction,
+  SubscriptionHistoryEntry,
   SubscriptionInvoice,
+  SubscriptionPlanConfig,
   SubscriptionPlanTier,
 } from '../../types';
 import { ResilientImage } from '../ui/BrandMark';
@@ -588,16 +590,24 @@ export const SchoolFormModal: React.FC<SchoolFormModalProps> = ({
 };
 
 /* 2. MANAGE SUBSCRIPTION & INVOICES MODAL */
+interface SubscriptionActionPayload {
+  durationDays?: number;
+  deltaDays?: number;
+  expiryDate?: string;
+  markPaid?: boolean;
+  reason?: string;
+}
+
 interface SubscriptionModalProps {
   school: SchoolTenant;
   invoices: SubscriptionInvoice[];
+  fetchHistory?: (schoolId: string) => Promise<SubscriptionHistoryEntry[]>;
   onClose: () => void;
   onRenew: (months: number, cycle: BillingCycle) => Promise<void>;
   onDelete: () => Promise<void>;
   onSubscriptionAction: (
     action: SubscriptionAdminAction,
-    durationDays?: number,
-    markPaid?: boolean
+    options?: SubscriptionActionPayload
   ) => Promise<void>;
   onChangePlan: (
     plan: SubscriptionPlanTier,
@@ -607,6 +617,8 @@ interface SubscriptionModalProps {
       maxTeachers?: number;
       maxStaff?: number;
       maxUsers?: number;
+      monthlyStudentLimit?: number;
+      maxAdditionalOwners?: number;
       monthlyFeePKR?: number;
     }
   ) => Promise<void>;
@@ -615,6 +627,7 @@ interface SubscriptionModalProps {
 export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
   school,
   invoices,
+  fetchHistory,
   onClose,
   onRenew,
   onDelete,
@@ -625,9 +638,15 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const [selectedCycle, setSelectedCycle] = useState<BillingCycle>(school.billingCycle);
   const [customizeLimits, setCustomizeLimits] = useState(school.plan === 'Custom');
   const [customMaxStudents, setCustomMaxStudents] = useState(String(school.maxStudents));
+  const [customMonthlyStudentLimit, setCustomMonthlyStudentLimit] = useState(
+    String(school.monthlyStudentLimit ?? 150)
+  );
   const [customMaxTeachers, setCustomMaxTeachers] = useState(String(school.maxTeachers));
   const [customMaxStaff, setCustomMaxStaff] = useState(String(school.maxStaff));
   const [customMaxUsers, setCustomMaxUsers] = useState(String(school.maxUsers));
+  const [customMaxAdditionalOwners, setCustomMaxAdditionalOwners] = useState(
+    String(school.maxAdditionalOwners ?? 5)
+  );
   const [customMonthlyFee, setCustomMonthlyFee] = useState(String(school.monthlyFeePKR));
   const [markPaidOnActivate, setMarkPaidOnActivate] = useState(
     school.paymentStatus === 'Paid' || school.subscriptionStatus === 'pending_approval'
@@ -636,35 +655,60 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
     const remainingDays = getDaysRemaining(school.subscriptionEnd);
     return String(
       remainingDays >= 0
-        ? Math.max(1, remainingDays)
+        ? remainingDays
         : school.billingCycle === 'Yearly'
         ? 365
         : 30
     );
   });
+  const [exactExpiryDate, setExactExpiryDate] = useState(school.subscriptionEnd || getTodayISO());
+  const [rejectReason, setRejectReason] = useState('');
+  const [showRejectBox, setShowRejectBox] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<SubscriptionHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionPending, setActionPending] = useState(false);
   const operationInProgress = useRef(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] = useState('');
 
+  const loadHistory = async () => {
+    if (!fetchHistory) return;
+    setHistoryLoading(true);
+    try {
+      const items = await fetchHistory(school.id);
+      setHistoryEntries(items);
+    } catch {
+      // Ignore transient errors in history preview
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadHistory();
+  }, [school.id, school.subscriptionEnd, school.subscriptionStatus]);
+
   useEffect(() => {
     setSelectedPlan(school.plan);
     setSelectedCycle(school.billingCycle);
     setCustomizeLimits(school.plan === 'Custom');
     setCustomMaxStudents(String(school.maxStudents));
+    setCustomMonthlyStudentLimit(String(school.monthlyStudentLimit ?? 150));
     setCustomMaxTeachers(String(school.maxTeachers));
     setCustomMaxStaff(String(school.maxStaff));
     setCustomMaxUsers(String(school.maxUsers));
+    setCustomMaxAdditionalOwners(String(school.maxAdditionalOwners ?? 5));
     setCustomMonthlyFee(String(school.monthlyFeePKR));
     setMarkPaidOnActivate(
       school.paymentStatus === 'Paid' || school.subscriptionStatus === 'pending_approval'
     );
+    setExactExpiryDate(school.subscriptionEnd || getTodayISO());
     const remainingDays = getDaysRemaining(school.subscriptionEnd);
     setDurationDays(
       String(
         remainingDays >= 0
-          ? Math.max(1, remainingDays)
+          ? remainingDays
           : school.billingCycle === 'Yearly'
           ? 365
           : 30
@@ -675,9 +719,11 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
     school.plan,
     school.billingCycle,
     school.maxStudents,
+    school.monthlyStudentLimit,
     school.maxTeachers,
     school.maxStaff,
     school.maxUsers,
+    school.maxAdditionalOwners,
     school.monthlyFeePKR,
     school.subscriptionEnd,
     school.paymentStatus,
@@ -691,10 +737,16 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
       ? 'expired'
       : school.subscriptionStatus;
   const isPaid = school.paymentStatus === 'Paid';
-  const parsedDurationDays = Math.min(3650, Math.max(1, Math.round(Number(durationDays) || 30)));
+  const rawDurationNum = Number(durationDays);
+  const isValidDurationInput =
+    durationDays.trim() !== '' &&
+    Number.isInteger(rawDurationNum) &&
+    rawDurationNum >= 0 &&
+    rawDurationNum <= 3650;
+  const parsedDurationDays = isValidDurationInput ? rawDurationNum : 30;
   const adjustDurationDays = (delta: number) => {
-    const current = Math.round(Number(durationDays) || 0);
-    const next = Math.min(3650, Math.max(1, current + delta));
+    const current = Number.isFinite(Number(durationDays)) ? Math.round(Number(durationDays)) : 0;
+    const next = Math.min(3650, Math.max(0, current + delta));
     setDurationDays(String(next));
   };
   const canRenew = ['active', 'inactive', 'expired', 'suspended'].includes(subscriptionStatus);
@@ -705,6 +757,7 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
     setActionError('');
     try {
       await operation();
+      void loadHistory();
       return true;
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Subscription update failed.');
@@ -716,9 +769,8 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
   };
   const runSubscriptionAction = (
     action: SubscriptionAdminAction,
-    days?: number,
-    markPaid?: boolean
-  ) => runOperation(() => onSubscriptionAction(action, days, markPaid));
+    options?: SubscriptionActionPayload
+  ) => runOperation(() => onSubscriptionAction(action, options));
 
   const currentYearlyFee =
     school.plan === 'Custom'
@@ -764,7 +816,7 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
             <button
               type="button"
               disabled={actionPending}
-              onClick={() => void runSubscriptionAction('toggle_payment', undefined, !isPaid)}
+              onClick={() => void runSubscriptionAction('toggle_payment', { markPaid: !isPaid })}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                 isPaid
                   ? 'border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
@@ -779,7 +831,7 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
           <div className="rounded-xl border border-[#E2E8F2] bg-[#F8FAFD] p-4 space-y-3">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <label className={labelClass}>Active Days (From Today)</label>
+                <label className={labelClass}>Active Days (0 = Expire Immediately)</label>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -807,7 +859,7 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   </button>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     max={3650}
                     value={durationDays}
                     onChange={(event) => setDurationDays(event.target.value)}
@@ -838,21 +890,55 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   >
                     +30d
                   </button>
+                  <button
+                    type="button"
+                    disabled={actionPending}
+                    onClick={() => setDurationDays('0')}
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    0d (Expire)
+                  </button>
                 </div>
               </div>
 
               <button
                 type="button"
-                disabled={
-                  actionPending ||
-                  !Number.isInteger(Number(durationDays)) ||
-                  Number(durationDays) < 1 ||
-                  Number(durationDays) > 3650
+                disabled={actionPending || !isValidDurationInput}
+                onClick={() =>
+                  void runSubscriptionAction('set_duration', { durationDays: parsedDurationDays })
                 }
-                onClick={() => void runSubscriptionAction('set_duration', parsedDurationDays)}
-                className="rounded-xl border border-[#0077F5] bg-white px-4 py-2.5 text-xs font-semibold text-[#0077F5] transition-colors hover:bg-[#0077F5]/5 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className={`rounded-xl border px-4 py-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer whitespace-nowrap ${
+                  parsedDurationDays === 0
+                    ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    : 'border-[#0077F5] bg-white text-[#0077F5] hover:bg-[#0077F5]/5'
+                }`}
               >
-                Update Days ({parsedDurationDays}d)
+                {parsedDurationDays === 0
+                  ? 'Set 0d (Expire Now)'
+                  : `Update Days (${parsedDurationDays}d)`}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3 border-t border-[#E2E8F2] pt-3">
+              <div>
+                <label className={labelClass}>Or Set Exact Expiry Date</label>
+                <input
+                  type="date"
+                  value={exactExpiryDate}
+                  onChange={(e) => setExactExpiryDate(e.target.value)}
+                  disabled={actionPending}
+                  className="rounded-xl border border-[#D8E0EC] bg-white px-3 py-2 text-xs font-semibold text-[#12151C] focus:border-[#0077F5] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={actionPending || !exactExpiryDate}
+                onClick={() =>
+                  void runSubscriptionAction('set_expiry_date', { expiryDate: exactExpiryDate })
+                }
+                className="rounded-xl border border-[#D8E0EC] bg-white px-3.5 py-2 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] disabled:opacity-50 cursor-pointer"
+              >
+                Apply Exact Expiry Date
               </button>
             </div>
 
@@ -869,7 +955,7 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
             )}
 
             <p className="text-[11px] leading-relaxed text-[#64748B]">
-              Sets expiry to the chosen number of days from today. You can increase or decrease active days anytime without losing school data.
+              Setting remaining days to 0 immediately expires the school into read-only mode (for previously approved schools) without losing data.
             </p>
           </div>
 
@@ -881,16 +967,29 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 onClick={() =>
                   void runSubscriptionAction(
                     subscriptionStatus === 'suspended' ? 'reactivate' : 'activate',
-                    parsedDurationDays,
-                    markPaidOnActivate
+                    {
+                      durationDays: Math.max(1, parsedDurationDays || 30),
+                      markPaid: markPaidOnActivate,
+                    }
                   )
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#0077F5] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#0065D1] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
                 <Power className="h-3.5 w-3.5" />
                 {subscriptionStatus === 'suspended'
-                  ? `1-Click Reactivate (${parsedDurationDays}d)`
-                  : `1-Click Activate (${parsedDurationDays}d)`}
+                  ? `1-Click Reactivate (${Math.max(1, parsedDurationDays || 30)}d)`
+                  : `1-Click Approve & Activate (${Math.max(1, parsedDurationDays || 30)}d)`}
+              </button>
+            )}
+            {subscriptionStatus === 'pending_approval' && (
+              <button
+                type="button"
+                disabled={actionPending}
+                onClick={() => setShowRejectBox((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 transition-colors hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+                Reject Application
               </button>
             )}
             {['active', 'suspended', 'approved'].includes(subscriptionStatus) && (
@@ -916,6 +1015,42 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
               </button>
             )}
           </div>
+
+          {showRejectBox && subscriptionStatus === 'pending_approval' && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 space-y-2.5">
+              <label className="block text-xs font-semibold text-rose-900">
+                Rejection Reason (sent to applicant)
+              </label>
+              <input
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g. Incomplete school verification details..."
+                className={inputClass}
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRejectBox(false)}
+                  className="rounded-lg border border-[#D8E0EC] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={actionPending}
+                  onClick={async () => {
+                    const ok = await runSubscriptionAction('reject', {
+                      reason: rejectReason.trim() || 'Application declined by platform administration.',
+                    });
+                    if (ok) setShowRejectBox(false);
+                  }}
+                  className="rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  Confirm Rejection
+                </button>
+              </div>
+            </div>
+          )}
 
           {actionPending && (
             <p aria-live="polite" className="text-xs font-medium text-[#475569]">
@@ -1070,6 +1205,27 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
                   />
                 </div>
                 <div>
+                  <label className={labelClass}>Monthly Student Admissions Limit *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={customMonthlyStudentLimit}
+                    onChange={(e) => setCustomMonthlyStudentLimit(e.target.value)}
+                    className={`${inputClass} tabular-nums font-semibold`}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Max Additional Owners / Partners *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={customMaxAdditionalOwners}
+                    onChange={(e) => setCustomMaxAdditionalOwners(e.target.value)}
+                    className={`${inputClass} tabular-nums font-semibold`}
+                  />
+                </div>
+                <div>
                   <label className={labelClass}>Max Additional Portal Users *</label>
                   <input
                     type="number"
@@ -1095,9 +1251,11 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
                     customizeLimits || selectedPlan === 'Custom'
                       ? {
                           maxStudents: Math.max(10, Number(customMaxStudents) || 250),
+                          monthlyStudentLimit: Math.max(1, Number(customMonthlyStudentLimit) || 150),
                           maxTeachers: Math.max(1, Number(customMaxTeachers) || 15),
                           maxStaff: Math.max(1, Number(customMaxStaff) || 10),
                           maxUsers: Math.max(1, Number(customMaxUsers) || 15),
+                          maxAdditionalOwners: Math.max(0, Number(customMaxAdditionalOwners) || 5),
                           monthlyFeePKR: Math.max(0, Number(customMonthlyFee) || 0),
                         }
                       : undefined
@@ -1169,6 +1327,55 @@ export const ManageSubscriptionModal: React.FC<SubscriptionModalProps> = ({
             </div>
           )}
         </div>
+
+        {/* Subscription Action History */}
+        {fetchHistory && (
+          <div>
+            <p className="mb-2.5 font-display text-sm font-bold text-[#12151C]">
+              Subscription Audit Timeline ({historyEntries.length})
+            </p>
+            {historyLoading ? (
+              <p className="rounded-xl border border-[#E5EAF2] p-4 text-xs text-[#64748B]">
+                Loading subscription history…
+              </p>
+            ) : historyEntries.length === 0 ? (
+              <p className="rounded-xl border border-[#E5EAF2] p-4 text-xs text-[#64748B]">
+                No subscription lifecycle events recorded yet.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E5EAF2] divide-y divide-[#F1F5F9]">
+                {historyEntries.map((entry) => (
+                  <div key={entry.id} className="flex items-start justify-between gap-3 px-3.5 py-2.5 text-xs">
+                    <div>
+                      <p className="font-semibold text-[#12151C] capitalize">
+                        {entry.action.replace(/_/g, ' ')}
+                        {entry.previousStatus && entry.newStatus && entry.previousStatus !== entry.newStatus
+                          ? ` (${entry.previousStatus} → ${entry.newStatus})`
+                          : ''}
+                      </p>
+                      {(entry.previousEndDate || entry.newEndDate) && (
+                        <p className="text-[11px] text-[#475569] tabular-nums">
+                          Expiry: {entry.previousEndDate || '—'} → {entry.newEndDate || '—'}
+                          {entry.daysDelta ? ` (${entry.daysDelta > 0 ? '+' : ''}${entry.daysDelta}d)` : ''}
+                        </p>
+                      )}
+                      {entry.reason && (
+                        <p className="text-[11px] italic text-[#64748B]">{entry.reason}</p>
+                      )}
+                    </div>
+                    <span className="shrink-0 text-[10px] text-[#64748B] tabular-nums">
+                      {new Date(entry.createdAt).toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -2066,3 +2273,214 @@ export const BlogArticleCmsModal: React.FC<BlogArticleModalProps> = ({
     </AdminModalShell>
   );
 };
+
+/* 6. SUBSCRIPTION PLAN FORM MODAL */
+interface SubscriptionPlanFormModalProps {
+  existing: SubscriptionPlanConfig | null;
+  onClose: () => void;
+  onSave: (payload: Omit<SubscriptionPlanConfig, 'id'>) => Promise<void>;
+}
+
+export const SubscriptionPlanFormModal: React.FC<SubscriptionPlanFormModalProps> = ({
+  existing,
+  onClose,
+  onSave,
+}) => {
+  const [name, setName] = useState(existing?.name || '');
+  const [slug, setSlug] = useState(existing?.slug || '');
+  const [description, setDescription] = useState(existing?.description || '');
+  const [monthlyPricePKR, setMonthlyPricePKR] = useState(
+    String(existing?.monthlyPricePKR ?? 12000)
+  );
+  const [yearlyPricePKR, setYearlyPricePKR] = useState(
+    String(existing?.yearlyPricePKR ?? 129600)
+  );
+  const [monthlyStudentLimit, setMonthlyStudentLimit] = useState(
+    String(existing?.monthlyStudentLimit ?? 150)
+  );
+  const [maxStudents, setMaxStudents] = useState(String(existing?.maxStudents ?? 1000));
+  const [maxTeachers, setMaxTeachers] = useState(String(existing?.maxTeachers ?? 50));
+  const [maxStaff, setMaxStaff] = useState(String(existing?.maxStaff ?? 30));
+  const [maxAdditionalOwners, setMaxAdditionalOwners] = useState(
+    String(existing?.maxAdditionalOwners ?? 5)
+  );
+  const [isActive, setIsActive] = useState(existing?.isActive !== false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('Plan name is required.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const normalizedSlug =
+        slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-') ||
+        name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      await onSave({
+        name: name.trim(),
+        slug: normalizedSlug,
+        description: description.trim(),
+        monthlyPricePKR: Math.max(0, Number(monthlyPricePKR) || 0),
+        yearlyPricePKR: Math.max(0, Number(yearlyPricePKR) || 0),
+        monthlyStudentLimit: Math.max(1, Number(monthlyStudentLimit) || 50),
+        maxStudents: Math.max(10, Number(maxStudents) || 500),
+        maxTeachers: Math.max(1, Number(maxTeachers) || 15),
+        maxStaff: Math.max(1, Number(maxStaff) || 10),
+        maxAdditionalOwners: Math.max(0, Number(maxAdditionalOwners) || 5),
+        isActive,
+        sortOrder: existing?.sortOrder ?? 10,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save subscription plan.');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <AdminModalShell
+      badge="SaaS Plans & Limits"
+      icon={SlidersHorizontal}
+      title={existing ? `Edit Plan · ${existing.name}` : 'Create Subscription Plan'}
+      subtitle="Configure pricing, monthly student admission quotas, teacher limits, and additional owner seats."
+      onClose={onClose}
+      maxWidthClass="max-w-xl"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className={labelClass}>Plan Name *</label>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Growth Campus"
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Plan Slug</label>
+            <input
+              value={slug}
+              onChange={(e) => setSlug(e.target.value)}
+              placeholder="e.g. growth-campus"
+              className={`${inputClass} font-mono`}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className={labelClass}>Description</label>
+          <input
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Ideal for multi-branch schools..."
+            className={inputClass}
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div>
+            <label className={labelClass}>Monthly Price (PKR)</label>
+            <input
+              type="number"
+              min={0}
+              value={monthlyPricePKR}
+              onChange={(e) => setMonthlyPricePKR(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Yearly Price (PKR)</label>
+            <input
+              type="number"
+              min={0}
+              value={yearlyPricePKR}
+              onChange={(e) => setYearlyPricePKR(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Students / Month *</label>
+            <input
+              type="number"
+              min={1}
+              value={monthlyStudentLimit}
+              onChange={(e) => setMonthlyStudentLimit(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Max Total Students</label>
+            <input
+              type="number"
+              min={10}
+              value={maxStudents}
+              onChange={(e) => setMaxStudents(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Max Teachers</label>
+            <input
+              type="number"
+              min={1}
+              value={maxTeachers}
+              onChange={(e) => setMaxTeachers(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>Additional Owners</label>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              value={maxAdditionalOwners}
+              onChange={(e) => setMaxAdditionalOwners(e.target.value)}
+              className={`${inputClass} tabular-nums`}
+            />
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#334155] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={isActive}
+            onChange={(e) => setIsActive(e.target.checked)}
+            className="h-4 w-4 rounded accent-[#0077F5]"
+          />
+          <span>Plan Active (available for new &amp; upgraded schools)</span>
+        </label>
+
+        {error && (
+          <p role="alert" className="text-xs font-medium text-rose-700">
+            {error}
+          </p>
+        )}
+
+        <div className="flex items-center justify-end gap-3 border-t border-[#E5EAF2] pt-4">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="rounded-xl border border-[#D8E0EC] px-4 py-2.5 text-sm font-semibold text-[#475569] hover:bg-[#F6F8FC] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-xl bg-[#0077F5] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0065D1] disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? 'Saving…' : existing ? 'Save Plan Changes' : 'Create Plan'}
+          </button>
+        </div>
+      </form>
+    </AdminModalShell>
+  );
+};
+

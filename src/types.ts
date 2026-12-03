@@ -47,6 +47,8 @@ export interface FAQItem {
 
 export type UserRole =
   | 'Super Admin'
+  | 'School Owner'
+  | 'School Partner'
   | 'School Admin'
   | 'Accountant'
   | 'Teacher'
@@ -91,18 +93,126 @@ export type SubscriptionStatus =
   | 'active'
   | 'inactive'
   | 'suspended'
-  | 'expired';
+  | 'expired'
+  | 'rejected';
+export type SchoolAccessMode = 'active' | 'read_only_expired';
 export type SubscriptionAdminAction =
   | 'approve'
+  | 'reject'
   | 'verify_payment'
   | 'toggle_payment'
   | 'activate'
   | 'reactivate'
   | 'deactivate'
   | 'suspend'
-  | 'set_duration';
+  | 'set_duration'
+  | 'increase_days'
+  | 'decrease_days'
+  | 'set_expiry_date';
 export type AttendanceStatus = 'Present' | 'Absent' | 'Late' | 'Leave';
 export type WeekDay = 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat';
+
+export interface SchoolOwnerSummary {
+  membershipId: string;
+  userId: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  roleName: string;
+  designation: string;
+  isPrimaryOwner: boolean;
+  ownerAccessLevel?: string;
+  status: string;
+  createdAt?: string;
+}
+
+export interface SubscriptionPlanConfig {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  monthlyStudentLimit: number;
+  maxStudents: number;
+  maxTeachers: number;
+  maxStaff: number;
+  maxAdditionalOwners: number;
+  monthlyPricePKR: number;
+  yearlyPricePKR: number;
+  features: Record<string, boolean>;
+  isActive: boolean;
+  isCustom?: boolean;
+  sortOrder?: number;
+}
+
+export interface SchoolQuotaUsage {
+  plan: string;
+  subscriptionStatus: SubscriptionStatus;
+  subscriptionEnd: string;
+  remainingDays: number;
+  isExpiredReadOnly: boolean;
+  monthlyStudentsAdded: number;
+  monthlyStudentLimit: number;
+  monthlyStudentsRemaining: number;
+  totalStudents: number;
+  maxStudents: number;
+  teachersCount: number;
+  maxTeachers: number;
+  additionalOwnersCount: number;
+  maxAdditionalOwners: number;
+}
+
+export interface OwnerSeatSummary {
+  primaryOwnerCount: number;
+  additionalOwnersUsed: number;
+  maxAdditionalOwners: number;
+  remainingAdditionalOwnerSeats: number;
+}
+
+export interface NotificationInboxItem {
+  id: string;
+  schoolId: string | null;
+  recipientUserId: string;
+  recipientRole: string;
+  type: string;
+  title: string;
+  message: string;
+  priority: 'Normal' | 'Important' | 'Urgent';
+  metadata?: Record<string, unknown>;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
+export interface SubscriptionHistoryEntry {
+  id: string;
+  schoolId: string;
+  action: string;
+  previousStatus?: string | null;
+  newStatus?: string | null;
+  previousPlan?: string | null;
+  newPlan?: string | null;
+  previousExpiry?: string | null;
+  newExpiry?: string | null;
+  daysDelta?: number | null;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  reason?: string | null;
+  createdAt: string;
+}
+
+export interface FeePaymentEntry {
+  id: string;
+  schoolId: string;
+  feeRecordId: string;
+  studentId: string;
+  amountPKR: number;
+  paymentMethod: 'Cash' | 'Bank Transfer' | 'Online';
+  referenceNo?: string | null;
+  notes?: string | null;
+  recordedByName?: string | null;
+  paymentDate: string;
+  createdAt: string;
+}
 
 export interface SchoolTenant {
   id: string;
@@ -120,6 +230,13 @@ export interface SchoolTenant {
   maxTeachers: number;
   maxStaff: number;
   maxUsers: number;
+  monthlyStudentLimit?: number;
+  monthlyStudentsAdded?: number;
+  maxAdditionalOwners?: number;
+  remainingDays?: number;
+  createdAt?: string;
+  owners?: SchoolOwnerSummary[];
+  rejectionReason?: string | null;
   status: SchoolStatus;
   subscriptionStatus: SubscriptionStatus;
   adminName: string;
@@ -216,6 +333,8 @@ export interface PortalAccount {
   designation: string;
   schoolId: string | null;
   status: 'Active' | 'Suspended';
+  isPrimaryOwner?: boolean;
+  ownerAccessLevel?: string;
   permissions: SchoolPermissionKey[];
   assignedClasses: string[];
   linkedStudentIds?: string[];
@@ -226,6 +345,7 @@ export interface PortalAccount {
 export interface StudentRecord {
   id: string;
   schoolId: string;
+  userId?: string | null;
   admissionNo: string;
   registrationNo?: string;
   name: string;
@@ -237,6 +357,7 @@ export interface StudentRecord {
   guardianName: string;
   guardianRelation?: string;
   guardianEmail?: string;
+  studentEmail?: string;
   phone: string;
   emergencyPhone?: string;
   address?: string;
@@ -247,6 +368,9 @@ export interface StudentRecord {
   feeDiscountPKR?: number;
   paymentMethod?: 'Cash' | 'Bank Transfer' | 'Online';
   portalPassword?: string;
+  parentPortalPassword?: string;
+  createStudentLogin?: boolean;
+  studentPortalPassword?: string;
   sendCredentialsEmail?: boolean;
   attendanceRate: number;
   admissionDate: string;

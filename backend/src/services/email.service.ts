@@ -3,6 +3,7 @@ import { env, isSmtpConfigured, resolveFrontendUrl } from '../config/env.ts';
 import { logger } from '../utils/logger.ts';
 import {
   buildAnnouncementEmail,
+  buildEmailChangeVerificationEmail,
   buildExamScheduleAlertEmail,
   buildInvitationEmail,
   buildNewDeviceLoginEmail,
@@ -11,6 +12,8 @@ import {
   buildPasswordResetConfirmationEmail,
   buildPasswordResetEmail,
   buildSubscriptionActivatedEmail,
+  buildSuperAdminActionNoticeEmail,
+  buildSuperAdminNewSchoolAlertEmail,
   buildVerificationEmail,
   buildWelcomeEmail,
   OtpEmailPurpose,
@@ -294,4 +297,71 @@ export const emailService = {
     });
     return sendMail({ to: params.to, ...content });
   },
+
+  async sendSuperAdminNewSchoolAlert(params: {
+    to: string;
+    schoolName: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone?: string;
+    city: string;
+    plan: string;
+    registeredAt: string;
+    req?: OriginRequestLike;
+  }) {
+    const baseUrl = resolveFrontendUrl(params.req);
+    const dashboardUrl = `${baseUrl}/?authAction=login`;
+    const content = buildSuperAdminNewSchoolAlertEmail({
+      schoolName: params.schoolName,
+      ownerName: params.ownerName,
+      ownerEmail: params.ownerEmail,
+      ownerPhone: params.ownerPhone,
+      city: params.city,
+      plan: params.plan,
+      registeredAt: params.registeredAt,
+      dashboardUrl,
+    });
+    return sendMail({ to: params.to, ...content });
+  },
+
+  async sendSuperAdminActionNotice(params: {
+    to: string;
+    recipientName: string;
+    schoolName: string;
+    actionTitle: string;
+    summary: string;
+    details: string[];
+    req?: OriginRequestLike;
+  }) {
+    const baseUrl = resolveFrontendUrl(params.req);
+    const loginUrl = `${baseUrl}/?authAction=login`;
+    const content = buildSuperAdminActionNoticeEmail({
+      recipientName: params.recipientName,
+      schoolName: params.schoolName,
+      actionTitle: params.actionTitle,
+      summary: params.summary,
+      details: params.details,
+      loginUrl,
+    });
+    return sendMail({ to: params.to, ...content });
+  },
+
+  async sendEmailChangeVerification(params: {
+    to: string;
+    fullName: string;
+    newEmail: string;
+    otpCode: string;
+    expiresMinutes?: number;
+  }) {
+    const content = buildEmailChangeVerificationEmail({
+      fullName: params.fullName,
+      newEmail: params.newEmail,
+      otpCode: params.otpCode,
+      expiresMinutes: params.expiresMinutes ?? env.OTP_EXPIRES_MINUTES,
+    });
+    return sendMail({ to: params.to, ...content });
+  },
 };
+
+export const sendEmail = sendMail;
+

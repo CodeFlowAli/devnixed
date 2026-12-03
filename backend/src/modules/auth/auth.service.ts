@@ -7,12 +7,16 @@ import { extractClientIp, recordAuditLog } from '../../services/audit.service.ts
 import { emailService } from '../../services/email.service.ts';
 import { ensureConfiguredSuperAdmin } from '../../services/super-admin-bootstrap.ts';
 import {
-  assertSchoolSubscriptionActive,
+  assertSchoolAccess,
   assertUserSubscriptionActive,
   getSchoolSubscription,
+  isOwnerOrPartnerRole,
+  SchoolAccessMode,
   SUBSCRIPTION_PLANS,
   SubscriptionPlan,
 } from '../../services/subscription.service.ts';
+import { notifySuperAdmins } from '../../services/notification.service.ts';
+import { sendSuperAdminNewSchoolWhatsAppAlert } from '../../services/whatsapp.service.ts';
 import {
   buildDeviceFingerprint,
   generateNumericOtp,
@@ -47,6 +51,7 @@ export interface SessionIssueResult {
   };
   memberships: ReturnType<typeof mapMembershipRow>[];
   activeSchoolId: string | null;
+  subscriptionAccessMode?: SchoolAccessMode;
 }
 
 async function issueOtpRecord(params: {
@@ -319,29 +324,42 @@ export const authService = {
       const startDate = new Date().toISOString().slice(0, 10);
       const plan = input.plan || 'Basic';
       const limits = SUBSCRIPTION_PLANS[plan];
-      const { data: schoolRow, error: schoolErr } = await supabase
+      const schoolInsertPayload: Record<string, unknown> = {
+        name: input.schoolName.trim(),
+        city: (input.city || 'Lahore').trim(),
+        plan,
+        billing_cycle: 'Monthly',
+        max_students: limits.maxStudents,
+        monthly_student_limit: limits.monthlyStudentLimit,
+        max_teachers: limits.maxTeachers,
+        max_staff: limits.maxStaff,
+        max_users: limits.maxUsers,
+        max_additional_owners: limits.maxAdditionalOwners,
+        status: 'Onboarding',
+        subscription_status: 'pending_approval',
+        admin_name: input.fullName.trim(),
+        owner_email: emailNormalized,
+        owner_phone: (input.phone || '').trim(),
+        monthly_fee_pkr: limits.monthlyFeePKR,
+        subscription_start: startDate,
+        subscription_end: startDate,
+        payment_status: 'Pending',
+      };
+
+      let { data: schoolRow, error: schoolErr } = await supabase
         .from('schools')
-        .insert({
-          name: input.schoolName.trim(),
-          city: (input.city || 'Lahore').trim(),
-          plan,
-          billing_cycle: 'Monthly',
-          max_students: limits.maxStudents,
-          max_teachers: limits.maxTeachers,
-          max_staff: limits.maxStaff,
-          max_users: limits.maxUsers,
-          status: 'Onboarding',
-          subscription_status: 'pending_approval',
-          admin_name: input.fullName.trim(),
-          owner_email: emailNormalized,
-          owner_phone: (input.phone || '').trim(),
-          monthly_fee_pkr: limits.monthlyFeePKR,
-          subscription_start: startDate,
-          subscription_end: startDate,
-          payment_status: 'Pending',
-        })
+        .insert(schoolInsertPayload)
         .select('*')
         .single();
+
+      if (schoolErr && (schoolErr.code === '42703' || schoolErr.code === 'PGRST204')) {
+        // Fallback before migration 008 is applied
+        delete schoolInsertPayload.monthly_student_limit;
+        delete schoolInsertPayload.max_additional_owners;
+        const retry = await supabase.from('schools').insert(schoolInsertPayload).select('*').single();
+        schoolRow = retry.data;
+        schoolErr = retry.error;
+      }
 
       if (schoolErr || !schoolRow) throw sanitizePostgrestError(schoolErr);
       createdSchool = schoolRow;
@@ -383,12 +401,12 @@ export const authService = {
         .is('school_id', null)
         .maybeSingle();
 
-      await supabase.from('school_memberships').insert({
+      const membershipInsert: Record<string, unknown> = {
         user_id: userRow.id,
         school_id: schoolRow.id,
         role_id: roleRow?.id ?? null,
         role_name: 'School Admin',
-        designation: 'School Administrator',
+        designation: 'School Owner & Principal',
         permissions: [
           'branding',
           'academics',
@@ -406,6 +424,59 @@ export const authService = {
         ],
         status: 'Active',
         is_default: true,
+        is_primary_owner: true,
+        owner_access_level: 'primary_owner',
+      };
+
+      const memRes = await supabase.from('school_memberships').insert(membershipInsert);
+      if (memRes.error && (memRes.error.code === '42703' || memRes.error.code === 'PGRST204')) {
+        delete membershipInsert.is_primary_owner;
+        delete membershipInsert.owner_access_level;
+        await supabase.from('school_memberships').insert(membershipInsert);
+      }
+
+      // Trigger Super Admin Email + WhatsApp + In-App System Alerts on new school registration
+      const registeredAt = new Date().toISOString();
+      const superAdminEmail =
+        env.SUPER_ADMIN_ALERT_EMAIL.trim() || env.SUPER_ADMIN_EMAIL.trim();
+
+      if (superAdminEmail) {
+        await emailService.sendSuperAdminNewSchoolAlert({
+          to: superAdminEmail,
+          schoolName: String(schoolRow.name),
+          ownerName: input.fullName.trim(),
+          ownerEmail: emailNormalized,
+          ownerPhone: (input.phone || '').trim(),
+          city: String(schoolRow.city || 'Pakistan'),
+          plan,
+          registeredAt,
+          req,
+        });
+      }
+
+      await sendSuperAdminNewSchoolWhatsAppAlert({
+        schoolName: String(schoolRow.name),
+        ownerName: input.fullName.trim(),
+        ownerEmail: emailNormalized,
+        ownerPhone: (input.phone || '').trim(),
+        city: String(schoolRow.city || 'Pakistan'),
+        plan,
+        registeredAt,
+      });
+
+      await notifySuperAdmins({
+        category: 'school_registration',
+        title: `New School Pending Approval: ${String(schoolRow.name)}`,
+        message: `${input.fullName.trim()} (${emailNormalized}) registered ${String(schoolRow.name)} (${String(schoolRow.city)}) requesting the ${plan} plan.`,
+        metadata: {
+          schoolId: schoolRow.id,
+          schoolName: schoolRow.name,
+          ownerName: input.fullName.trim(),
+          ownerEmail: emailNormalized,
+          plan,
+          registeredAt,
+        },
+        dedupeKeyPrefix: `new_school:${String(schoolRow.id)}`,
       });
     }
 
@@ -423,7 +494,7 @@ export const authService = {
       actorName: userRow.full_name,
       actorRole: createdSchool ? 'School Admin' : 'Portal Member',
       module: 'Account',
-      action: `Registered account ${userRow.email} (6-digit email verification code dispatched)`,
+      action: `Registered account ${userRow.email} (status: pending_approval; 6-digit email OTP dispatched)`,
       targetEntity: 'user',
       targetId: userRow.id,
       req,
@@ -437,7 +508,11 @@ export const authService = {
         isEmailVerified: false,
       },
       school: createdSchool
-        ? { id: createdSchool.id, name: createdSchool.name }
+        ? {
+            id: createdSchool.id,
+            name: createdSchool.name,
+            subscriptionStatus: 'pending_approval',
+          }
         : null,
       verificationEmailDispatched: true,
       otpDispatched: true,
@@ -778,6 +853,7 @@ export const authService = {
       );
 
     let preferredSchoolId: string | null = input.schoolId || null;
+    let subscriptionAccessMode: SchoolAccessMode = 'active';
 
     if (!isVerifiedSuperAdmin) {
       const schoolMems = allMemberships.filter((m): m is typeof m & { schoolId: string } =>
@@ -816,11 +892,14 @@ export const authService = {
           if (norm === normalizedRequested) return true;
           if (
             normalizedRequested === 'school admin' &&
-            (norm === 'principal' || norm === 'vice principal' || norm === 'school owner')
+            (norm === 'principal' ||
+              norm === 'vice principal' ||
+              norm === 'school owner' ||
+              norm === 'school partner')
           ) {
             return true;
           }
-          // Shared Parent/Student family login: guardian credentials sign into both Parent and Student portals
+          // Backwards compatibility for legacy family accounts without a dedicated student email
           if (normalizedRequested === 'student' && norm === 'parent' && m.linkedStudentIds.length > 0) {
             return true;
           }
@@ -854,7 +933,14 @@ export const authService = {
         );
       }
 
-      await assertSchoolSubscriptionActive(chosenMembership.schoolId);
+      // CRITICAL APPROVAL CHECK + EXPIRED READ-ONLY POLICY:
+      // Unapproved/pending/rejected/inactive/suspended schools are ALWAYS blocked.
+      // Previously-approved expired schools allow School Admin/Owner/Partner read-only login.
+      const accessCheck = await assertSchoolAccess(chosenMembership.schoolId, {
+        allowExpiredReadOnly: isOwnerOrPartnerRole(chosenMembership.roleName),
+        roleName: chosenMembership.roleName,
+      });
+      subscriptionAccessMode = accessCheck.accessMode;
       preferredSchoolId = chosenMembership.schoolId;
     }
 
@@ -926,7 +1012,10 @@ export const authService = {
       req,
     });
 
-    return issued;
+    return {
+      ...issued,
+      subscriptionAccessMode,
+    };
   },
 
   async refresh(rawRefreshToken: string, req: Request) {
@@ -990,10 +1079,11 @@ export const authService = {
       throw new AppError(403, 'ACCOUNT_INACTIVE', 'Account is inactive.');
     }
 
-    await assertUserSubscriptionActive(
+    const subCheck = await assertUserSubscriptionActive(
       userRow.id,
       userRow.email,
-      sessionRow.active_school_id ? String(sessionRow.active_school_id) : null
+      sessionRow.active_school_id ? String(sessionRow.active_school_id) : null,
+      { allowExpiredReadOnly: true }
     );
 
     // Rotate refresh token securely
@@ -1095,6 +1185,7 @@ export const authService = {
       },
       memberships,
       activeSchoolId: resolvedActiveSchoolId,
+      subscriptionAccessMode: subCheck.accessMode,
     };
   },
 

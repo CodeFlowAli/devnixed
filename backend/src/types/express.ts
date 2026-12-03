@@ -3,6 +3,8 @@ import { Request } from 'express';
 export type PlatformRoleName = 'Super Admin' | 'Platform Admin';
 export type SchoolRoleName =
   | 'School Admin'
+  | 'School Owner'
+  | 'School Partner'
   | 'Principal'
   | 'Vice Principal'
   | 'Teacher'
@@ -24,6 +26,7 @@ export interface AuthenticatedUser {
   designation: string;
   isEmailVerified: boolean;
   isActive: boolean;
+  mustChangePassword?: boolean;
   status: 'Active' | 'Suspended';
   sessionId: string;
 }
@@ -40,6 +43,8 @@ export interface ActiveMembership {
   linkedStudentIds: string[];
   status: 'Active' | 'Suspended' | 'Invited';
   isDefault: boolean;
+  isPrimaryOwner?: boolean;
+  ownerAccessLevel?: string;
 }
 
 export interface AuthRequest extends Request {
@@ -48,6 +53,7 @@ export interface AuthRequest extends Request {
   activeMembership?: ActiveMembership;
   activeSchoolId?: string | null;
   isSuperAdmin?: boolean;
+  subscriptionAccessMode?: 'active' | 'read_only_expired';
   requestId?: string;
 }
 

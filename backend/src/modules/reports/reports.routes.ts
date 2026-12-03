@@ -5,12 +5,30 @@ import {
   requirePlatformAdmin,
   requireTenantContext,
 } from '../../middleware/auth.ts';
+import {
+  getSchoolQuotaUsage,
+  OWNER_PARTNER_ROLES,
+} from '../../services/subscription.service.ts';
 import { AuthRequest } from '../../types/express.ts';
 import { sanitizePostgrestError, sendSuccess } from '../../utils/errors.ts';
 import { authService } from '../auth/auth.service.ts';
 
 export const reportsRouter = Router();
 reportsRouter.use(authenticate);
+
+function computeRemainingDays(subscriptionEnd: unknown): number {
+  if (!subscriptionEnd) return 0;
+  const todayUtc = Date.UTC(
+    new Date().getUTCFullYear(),
+    new Date().getUTCMonth(),
+    new Date().getUTCDate()
+  );
+  const endStr = String(subscriptionEnd).slice(0, 10);
+  const parts = endStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return 0;
+  const endUtc = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  return Math.max(0, Math.round((endUtc - todayUtc) / 86400000));
+}
 
 async function getAllPlatformSchools() {
   const supabase = getSupabaseClient();
@@ -36,35 +54,143 @@ async function getAllPlatformSchools() {
 reportsRouter.get('/platform-summary', requirePlatformAdmin, async (_req, res, next) => {
   try {
     const supabase = getSupabaseClient();
+    const monthStartIso = new Date(
+      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1, 0, 0, 0)
+    ).toISOString();
+
     const [
       schools,
       brandings,
       students,
       teachers,
+      monthlyStudentsRes,
+      teacherSchoolRowsRes,
       invoices,
       enquiries,
       auditLogs,
       memberships,
       backups,
+      plansRes,
     ] = await Promise.all([
       getAllPlatformSchools(),
       supabase.from('school_brandings').select('*'),
       supabase.from('students').select('id', { count: 'exact', head: true }),
       supabase.from('teachers').select('id', { count: 'exact', head: true }),
-      supabase.from('subscription_invoices').select('*').order('billing_date', { ascending: false }).limit(100),
-      supabase.from('demo_enquiries').select('*').order('created_at', { ascending: false }).limit(100),
-      supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(150),
+      supabase.from('students').select('school_id').gte('created_at', monthStartIso),
+      supabase.from('teachers').select('school_id'),
+      supabase
+        .from('subscription_invoices')
+        .select('*')
+        .order('billing_date', { ascending: false })
+        .limit(100),
+      supabase
+        .from('demo_enquiries')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(150),
       supabase
         .from('school_memberships')
-        .select('*, users:user_id (id, full_name, email, phone, status, is_email_verified, last_login_at)')
+        .select(
+          '*, users:user_id (id, full_name, email, phone, status, is_email_verified, last_login_at)'
+        )
         .order('created_at', { ascending: false })
-        .limit(250),
-      supabase.from('backup_snapshots').select('*').order('created_at', { ascending: false }).limit(50),
+        .limit(500),
+      supabase
+        .from('backup_snapshots')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50),
+      supabase.from('subscription_plans').select('*').order('monthly_fee_pkr', { ascending: true }),
     ]);
 
-    const schoolList = schools;
+    const monthlyStudentsBySchool = new Map<string, number>();
+    for (const row of monthlyStudentsRes.data || []) {
+      const sid = String(row.school_id || '');
+      if (sid) monthlyStudentsBySchool.set(sid, (monthlyStudentsBySchool.get(sid) || 0) + 1);
+    }
+
+    const teachersBySchool = new Map<string, number>();
+    for (const row of teacherSchoolRowsRes.data || []) {
+      const sid = String(row.school_id || '');
+      if (sid) teachersBySchool.set(sid, (teachersBySchool.get(sid) || 0) + 1);
+    }
+
+    // Group ALL authorized Owner / Partner users per school
+    const ownersBySchool = new Map<string, Array<Record<string, unknown>>>();
+    for (const m of (memberships.data || []) as Array<Record<string, unknown>>) {
+      const sid = m.school_id ? String(m.school_id) : '';
+      const roleName = String(m.role_name || '');
+      if (!sid || !OWNER_PARTNER_ROLES.has(roleName)) continue;
+      const u = (Array.isArray(m.users) ? m.users[0] : m.users) as Record<string, unknown> | null;
+      const list = ownersBySchool.get(sid) || [];
+      list.push({
+        membershipId: m.id,
+        userId: m.user_id,
+        fullName: u?.full_name || 'School Owner',
+        email: u?.email || '',
+        phone: u?.phone || '',
+        roleName,
+        isPrimaryOwner: Boolean(m.is_primary_owner),
+        ownerAccessLevel: m.owner_access_level || (m.is_primary_owner ? 'Primary Owner' : 'Partner'),
+        status: m.status || 'Active',
+      });
+      ownersBySchool.set(sid, list);
+    }
+
+    const enrichedSchools = schools.map((school) => {
+      const sid = String(school.id);
+      const rawOwners = ownersBySchool.get(sid) || [];
+      // Ensure primary owner email from schools table is always visible even before migration 008
+      const hasPrimary = rawOwners.some(
+        (o) =>
+          o.isPrimaryOwner ||
+          (school.owner_email &&
+            String(o.email || '').toLowerCase() === String(school.owner_email).toLowerCase())
+      );
+      const owners = hasPrimary
+        ? rawOwners.sort((a, b) => (b.isPrimaryOwner ? 1 : 0) - (a.isPrimaryOwner ? 1 : 0))
+        : [
+            {
+              membershipId: null,
+              userId: null,
+              fullName: String(school.admin_name || 'Primary Owner'),
+              email: String(school.owner_email || ''),
+              phone: String(school.owner_phone || ''),
+              roleName: 'School Admin',
+              isPrimaryOwner: true,
+              ownerAccessLevel: 'Primary Owner',
+              status: 'Active',
+            },
+            ...rawOwners,
+          ];
+
+      const defaultMonthlyLimit =
+        school.plan === 'Premium'
+          ? 400
+          : school.plan === 'Standard'
+          ? 200
+          : school.plan === 'Custom'
+          ? 300
+          : 100;
+
+      return {
+        ...school,
+        owners,
+        remaining_days: computeRemainingDays(school.subscription_end),
+        monthly_students_added: monthlyStudentsBySchool.get(sid) || 0,
+        monthly_student_limit: Number(school.monthly_student_limit ?? defaultMonthlyLimit),
+        teachers_count: teachersBySchool.get(sid) ?? Number(school.teacher_count || 0),
+        max_additional_owners: Number(school.max_additional_owners ?? 5),
+      };
+    });
+
     const today = new Date().toISOString().slice(0, 10);
-    const activeSchools = schoolList.filter(
+    const activeSchools = enrichedSchools.filter(
       (school) =>
         school.subscription_status === 'active' &&
         school.status === 'Active' &&
@@ -77,13 +203,22 @@ reportsRouter.get('/platform-summary', requirePlatformAdmin, async (_req, res, n
 
     sendSuccess(res, {
       stats: {
-        totalSchools: schoolList.length,
+        totalSchools: enrichedSchools.length,
         activeSchools: activeSchools.length,
+        pendingApprovalSchools: enrichedSchools.filter(
+          (s) => s.subscription_status === 'pending_approval' || s.subscription_status === 'approved'
+        ).length,
+        expiredSchools: enrichedSchools.filter(
+          (s) =>
+            s.subscription_status === 'expired' ||
+            (s.subscription_status === 'active' && String(s.subscription_end) < today)
+        ).length,
         totalStudents: students.count || 0,
         totalTeachers: teachers.count || 0,
         monthlyRecurringRevenuePKR: totalMrr,
       },
-      schools: schoolList,
+      schools: enrichedSchools,
+      plans: plansRes.error ? [] : plansRes.data || [],
       brandings: brandings.data || [],
       invoices: invoices.data || [],
       demoEnquiries: enquiries.data || [],
@@ -123,28 +258,42 @@ reportsRouter.get('/school-workspace', requireTenantContext, async (req: AuthReq
       if (assignedClasses.length > 0) {
         studentsQuery = studentsQuery.in('class_name', assignedClasses);
         examsQuery = examsQuery.in('class_name', assignedClasses);
-        schedulesQuery = schedulesQuery.in('class_name', assignedClasses);
+        schedulesQuery = schedulesQuery.in('class_name', [...assignedClasses, 'All Grades', 'All']);
         homeworkQuery = homeworkQuery.in('class_name', assignedClasses);
       } else {
         studentsQuery = studentsQuery.eq('id', '00000000-0000-0000-0000-000000000000');
       }
     } else if (!req.isSuperAdmin && (role === 'Parent' || role === 'Student')) {
-      if (linkedStudentIds.length > 0) {
-        studentsQuery = studentsQuery.in('id', linkedStudentIds);
-        examsQuery = examsQuery.in('student_id', linkedStudentIds);
-        feesQuery = feesQuery.in('student_id', linkedStudentIds);
-        attendanceHistoryQuery = attendanceHistoryQuery.in('student_id', linkedStudentIds);
+      let effectiveStudentIds = [...linkedStudentIds];
+      if (effectiveStudentIds.length === 0 && role === 'Student') {
+        const { data: ownSt } = await supabase
+          .from('students')
+          .select('id')
+          .eq('school_id', sid)
+          .eq('user_id', req.user!.id);
+        effectiveStudentIds = (ownSt || []).map((s) => String(s.id));
+      }
+
+      if (effectiveStudentIds.length > 0) {
+        studentsQuery = studentsQuery.in('id', effectiveStudentIds);
+        examsQuery = examsQuery.in('student_id', effectiveStudentIds);
+        feesQuery = feesQuery.in('student_id', effectiveStudentIds);
+        attendanceHistoryQuery = attendanceHistoryQuery.in('student_id', effectiveStudentIds);
       } else {
         studentsQuery = studentsQuery.eq('id', '00000000-0000-0000-0000-000000000000');
         examsQuery = examsQuery.eq('id', '00000000-0000-0000-0000-000000000000');
         feesQuery = feesQuery.eq('id', '00000000-0000-0000-0000-000000000000');
-        attendanceHistoryQuery = attendanceHistoryQuery.eq('id', '00000000-0000-0000-0000-000000000000');
+        attendanceHistoryQuery = attendanceHistoryQuery.eq(
+          'id',
+          '00000000-0000-0000-0000-000000000000'
+        );
       }
     }
 
     const canManageStaffAccess =
       req.isSuperAdmin ||
-      ['School Admin', 'Principal', 'Vice Principal'].includes(role || '') ||
+      OWNER_PARTNER_ROLES.has(role || '') ||
+      ['Principal', 'Vice Principal'].includes(role || '') ||
       (req.activeMembership?.permissions || []).includes('staff-access');
 
     const [
@@ -172,6 +321,7 @@ reportsRouter.get('/school-workspace', requireTenantContext, async (req: AuthReq
       auditLogsRes,
       backupsRes,
       dismissedNotifications,
+      quotaUsage,
     ] = await Promise.all([
       supabase.from('schools').select('*').eq('id', sid).maybeSingle(),
       supabase.from('school_brandings').select('*').eq('school_id', sid).maybeSingle(),
@@ -204,7 +354,9 @@ reportsRouter.get('/school-workspace', requireTenantContext, async (req: AuthReq
       canManageStaffAccess
         ? supabase
             .from('school_memberships')
-            .select('*, users:user_id (id, full_name, email, phone, status, is_email_verified, last_login_at)')
+            .select(
+              '*, users:user_id (id, full_name, email, phone, status, is_email_verified, last_login_at)'
+            )
             .eq('school_id', sid)
             .order('created_at', { ascending: false })
         : Promise.resolve({ data: [] }),
@@ -225,6 +377,7 @@ reportsRouter.get('/school-workspace', requireTenantContext, async (req: AuthReq
             .limit(20)
         : Promise.resolve({ data: [] }),
       authService.getDismissedNotifications(req.user!.id),
+      getSchoolQuotaUsage(sid).catch(() => null),
     ]);
 
     let scopedAttendanceHistory = attendanceHistoryRes.data || [];
@@ -254,6 +407,8 @@ reportsRouter.get('/school-workspace', requireTenantContext, async (req: AuthReq
         totalPendingPKR,
         totalExpensesPKR,
       },
+      subscriptionAccessMode: req.subscriptionAccessMode || 'active',
+      quotaUsage,
       school: schoolRes.data,
       branding: brandingRes.data,
       sessions: sessionsRes.data || [],

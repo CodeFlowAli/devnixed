@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { createApiApp } from './backend/src/app.ts';
 import { env, getSetupStatus } from './backend/src/config/env.ts';
 import { ensureConfiguredSuperAdmin } from './backend/src/services/super-admin-bootstrap.ts';
+import { startSubscriptionReminderScheduler } from './backend/src/services/subscription-reminder.service.ts';
 import { logger } from './backend/src/utils/logger.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -43,6 +44,7 @@ async function startUnifiedServer() {
       smtpConfigured: status.smtpConfigured,
     });
     void ensureConfiguredSuperAdmin();
+    startSubscriptionReminderScheduler();
   });
 }
 

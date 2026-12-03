@@ -237,6 +237,7 @@ authRouter.post('/login', authRateLimiter, validateBody(loginSchema), async (req
         user: result.user,
         memberships: result.memberships,
         activeSchoolId: result.activeSchoolId,
+        subscriptionAccessMode: result.subscriptionAccessMode || 'active',
       },
       'Signed in successfully.'
     );
@@ -258,6 +259,7 @@ authRouter.post('/refresh', verifyCookieCsrf, async (req, res, next) => {
         user: issued.user,
         memberships: issued.memberships,
         activeSchoolId: issued.activeSchoolId,
+        subscriptionAccessMode: issued.subscriptionAccessMode || 'active',
       },
       'Access token refreshed.'
     );
@@ -354,6 +356,7 @@ authRouter.get('/me', authenticate, async (req: AuthRequest, res) => {
     activeMembership: req.activeMembership || null,
     activeSchoolId: req.activeSchoolId || null,
     isSuperAdmin: Boolean(req.isSuperAdmin),
+    subscriptionAccessMode: req.subscriptionAccessMode || 'active',
   });
 });
 
@@ -430,13 +433,14 @@ authRouter.get('/login-history', authenticate, async (req: AuthRequest, res, nex
 });
 
 const dismissedNotificationsSchema = z.object({
-  ids: z.array(z.string().max(160)).max(500),
+  ids: z.array(z.string().max(160)).max(500).optional(),
+  dismissedIds: z.array(z.string().max(160)).max(500).optional(),
 });
 
 authRouter.get('/notifications/dismissed', authenticate, async (req: AuthRequest, res, next) => {
   try {
     const ids = await authService.getDismissedNotifications(req.user!.id);
-    sendSuccess(res, { ids });
+    sendSuccess(res, { ids, dismissedIds: ids });
   } catch (err) {
     next(err);
   }
@@ -448,8 +452,9 @@ authRouter.put(
   validateBody(dismissedNotificationsSchema),
   async (req: AuthRequest, res, next) => {
     try {
-      const ids = await authService.setDismissedNotifications(req.user!.id, req.body.ids);
-      sendSuccess(res, { ids }, 'Notification preferences saved.');
+      const payloadIds = req.body.ids ?? req.body.dismissedIds ?? [];
+      const ids = await authService.setDismissedNotifications(req.user!.id, payloadIds);
+      sendSuccess(res, { ids, dismissedIds: ids }, 'Notification preferences saved.');
     } catch (err) {
       next(err);
     }

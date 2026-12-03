@@ -4,10 +4,19 @@ import { getSupabaseClient } from '../config/supabase.ts';
 import { ActiveMembership, AuthRequest } from '../types/express.ts';
 import { verifyAccessToken } from '../utils/crypto.ts';
 import { AppError, sanitizePostgrestError } from '../utils/errors.ts';
-import { assertSchoolSubscriptionActive } from '../services/subscription.service.ts';
+import {
+  assertSchoolAccess,
+  isOwnerOrPartnerRole,
+} from '../services/subscription.service.ts';
 
 const PLATFORM_ROLES = new Set(['Super Admin', 'Platform Admin']);
-const SCHOOL_FULL_ACCESS_ROLES = new Set(['School Admin', 'Principal', 'Vice Principal']);
+const SCHOOL_FULL_ACCESS_ROLES = new Set([
+  'School Admin',
+  'School Owner',
+  'School Partner',
+  'Principal',
+  'Vice Principal',
+]);
 
 export function isAllowedSuperAdminEmail(email: string): boolean {
   const configured = env.SUPER_ADMIN_EMAIL.trim().toLowerCase();
@@ -30,12 +39,50 @@ export function mapMembershipRow(row: Record<string, unknown>): ActiveMembership
       : [],
     status: (row.status as ActiveMembership['status']) || 'Active',
     isDefault: Boolean(row.is_default),
+    isPrimaryOwner: Boolean(row.is_primary_owner),
+    ownerAccessLevel: row.owner_access_level ? String(row.owner_access_level) : undefined,
   };
 }
 
 /**
- * Verifies the Bearer JWT access token, validates session revocation state in DB,
- * checks user activation status, and loads all active memberships.
+ * Determines whether a request path is allowed during Expired Subscription Read-Only Mode
+ * (for previously approved & activated School Admin/Owner/Partner users).
+ * NEVER allows operational writes (students, teachers, fees, exams, attendance, uploads, etc.)
+ * or report downloads/exports.
+ */
+function isAllowedInExpiredReadOnlyMode(req: AuthRequest): boolean {
+  const method = req.method.toUpperCase();
+  const fullPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+
+  // Always allow auth session inspection, logout, and notification read/dismissal
+  if (
+    fullPath.includes('/auth/logout') ||
+    fullPath.includes('/auth/me') ||
+    fullPath.includes('/auth/sessions') ||
+    fullPath.includes('/auth/change-password') ||
+    fullPath.includes('/auth/notifications/dismissed') ||
+    fullPath.includes('/notifications/inbox')
+  ) {
+    return true;
+  }
+
+  // Block report exports / downloads / backups even on GET
+  if (
+    fullPath.includes('/export') ||
+    fullPath.includes('/download') ||
+    fullPath.includes('/backups') ||
+    fullPath.includes('/signed-url')
+  ) {
+    return false;
+  }
+
+  // Allow safe read-only GET requests so School Admins can inspect their workspace & renew
+  return method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+}
+
+/**
+ * Verifies Bearer JWT, session revocation, user status, memberships, and
+ * CRITICAL SUPER ADMIN APPROVAL & SUBSCRIPTION STATUS on every protected request.
  */
 export async function authenticate(
   req: AuthRequest,
@@ -72,7 +119,7 @@ export async function authenticate(
 
     const { data: user, error: userErr } = await supabase
       .from('users')
-      .select('id, email, full_name, phone, designation, is_email_verified, is_active, status')
+      .select('*')
       .eq('id', payload.sub)
       .maybeSingle();
 
@@ -109,6 +156,7 @@ export async function authenticate(
       designation: user.designation || '',
       isEmailVerified: Boolean(user.is_email_verified),
       isActive: Boolean(user.is_active),
+      mustChangePassword: Boolean(user.must_change_password),
       status: user.status,
       sessionId: session.id,
     };
@@ -125,7 +173,7 @@ export async function authenticate(
       null;
 
     if (requestedSchoolId) {
-      const exactMatch = memberships.find((m) => m.schoolId === requestedSchoolId);
+      const exactMatch = req.memberships.find((m) => m.schoolId === requestedSchoolId);
       if (exactMatch) {
         req.activeMembership = exactMatch;
         req.activeSchoolId = exactMatch.schoolId;
@@ -134,13 +182,17 @@ export async function authenticate(
         req.activeSchoolId = requestedSchoolId;
       } else {
         // Explicit attempt to access a school where user has NO membership!
-        req.activeSchoolId = null;
+        throw new AppError(
+          403,
+          'CROSS_TENANT_ACCESS_DENIED',
+          'Access denied: you do not belong to the requested school.'
+        );
       }
     } else {
       const defaultMem =
-        memberships.find((m) => m.isDefault) ||
-        memberships.find((m) => m.schoolId === null && PLATFORM_ROLES.has(m.roleName)) ||
-        memberships[0];
+        req.memberships.find((m) => m.isDefault) ||
+        req.memberships.find((m) => m.schoolId === null && PLATFORM_ROLES.has(m.roleName)) ||
+        req.memberships[0];
       req.activeMembership = defaultMem;
       req.activeSchoolId = defaultMem?.schoolId ?? null;
     }
@@ -153,13 +205,49 @@ export async function authenticate(
           'No active school membership is assigned to this account.'
         );
       }
-      await assertSchoolSubscriptionActive(req.activeSchoolId);
+
+      // CRITICAL: Check Super Admin approval & activation status on EVERY request!
+      // Previously-approved expired schools get read-only access ONLY for School Admin/Owner/Partner
+      // on safe GET routes; all writes & exports are blocked server-side.
+      const allowExpiredReadOnly =
+        isOwnerOrPartnerRole(req.activeMembership?.roleName) &&
+        isAllowedInExpiredReadOnlyMode(req);
+
+      const { accessMode } = await assertSchoolAccess(req.activeSchoolId, {
+        allowExpiredReadOnly,
+        roleName: req.activeMembership?.roleName,
+      });
+
+      req.subscriptionAccessMode = accessMode;
+    } else {
+      req.subscriptionAccessMode = 'active';
     }
 
     next();
   } catch (err) {
     next(err);
   }
+}
+
+/**
+ * Explicit guard for write/export endpoints when expired read-only mode must be blocked.
+ */
+export function requireActiveWriteSubscription(
+  req: AuthRequest,
+  _res: Response,
+  next: NextFunction
+): void {
+  if (req.isSuperAdmin) return next();
+  if (req.subscriptionAccessMode === 'read_only_expired') {
+    return next(
+      new AppError(
+        403,
+        'SUBSCRIPTION_EXPIRED_READ_ONLY',
+        'Your school subscription has expired. Renew your subscription to add, edit, delete, or export records.'
+      )
+    );
+  }
+  next();
 }
 
 /**
@@ -176,6 +264,44 @@ export function requirePlatformAdmin(
   if (!req.isSuperAdmin) {
     return next(
       new AppError(403, 'FORBIDDEN_PLATFORM_ONLY', 'Platform Super Admin privileges are required.')
+    );
+  }
+  next();
+}
+
+/**
+ * Restricts owner-management actions to the Primary School Owner (or Super Admin).
+ */
+export function requirePrimaryOwnerOrSuperAdmin(
+  req: AuthRequest,
+  _res: Response,
+  next: NextFunction
+): void {
+  if (!req.user) {
+    return next(new AppError(401, 'UNAUTHORIZED', 'Authentication required.'));
+  }
+  if (req.isSuperAdmin) return next();
+
+  const mem = req.activeMembership;
+  if (!mem || !isOwnerOrPartnerRole(mem.roleName)) {
+    return next(
+      new AppError(403, 'FORBIDDEN', 'Only authorized School Owners can manage owner accounts.')
+    );
+  }
+  const isSubordinatePartner =
+    mem.roleName === 'School Partner' ||
+    mem.ownerAccessLevel === 'Partner' ||
+    mem.ownerAccessLevel === 'partner_owner' ||
+    mem.ownerAccessLevel === 'Operations Admin' ||
+    mem.ownerAccessLevel === 'Finance Admin';
+
+  if (isSubordinatePartner && !mem.isPrimaryOwner) {
+    return next(
+      new AppError(
+        403,
+        'PRIMARY_OWNER_REQUIRED',
+        'Only the primary School Owner can add, modify, or revoke additional Owner/Partner accounts.'
+      )
     );
   }
   next();
@@ -200,7 +326,9 @@ export function requireTenantContext(
   const querySchoolId =
     typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : undefined;
   const bodySchoolId =
-    req.body && typeof req.body === 'object' && typeof (req.body as Record<string, unknown>).schoolId === 'string'
+    req.body &&
+    typeof req.body === 'object' &&
+    typeof (req.body as Record<string, unknown>).schoolId === 'string'
       ? String((req.body as Record<string, unknown>).schoolId).trim()
       : undefined;
 

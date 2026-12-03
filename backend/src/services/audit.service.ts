@@ -12,6 +12,8 @@ export interface AuditLogInput {
   action: string;
   targetEntity?: string;
   targetId?: string;
+  oldValue?: Record<string, unknown> | null;
+  newValue?: Record<string, unknown> | null;
   metadata?: Record<string, unknown>;
   req?: Request | AuthRequest;
 }
@@ -31,8 +33,14 @@ export async function recordAuditLog(input: AuditLogInput): Promise<void> {
     const safeMetadata = input.metadata
       ? (redactSensitive(input.metadata) as Record<string, unknown>)
       : {};
+    const safeOldValue = input.oldValue
+      ? (redactSensitive(input.oldValue) as Record<string, unknown>)
+      : null;
+    const safeNewValue = input.newValue
+      ? (redactSensitive(input.newValue) as Record<string, unknown>)
+      : null;
 
-    await supabase.from('audit_logs').insert({
+    const basePayload = {
       school_id: input.schoolId ?? null,
       actor_user_id: input.actorUserId ?? null,
       actor_name: input.actorName,
@@ -43,10 +51,24 @@ export async function recordAuditLog(input: AuditLogInput): Promise<void> {
       target_id: input.targetId ?? null,
       ip_address: extractClientIp(input.req),
       user_agent: String(input.req?.headers['user-agent'] || '').slice(0, 250),
-      metadata: safeMetadata,
+      metadata: {
+        ...safeMetadata,
+        ...(safeOldValue ? { oldValue: safeOldValue } : {}),
+        ...(safeNewValue ? { newValue: safeNewValue } : {}),
+      },
+    };
+
+    const { error } = await supabase.from('audit_logs').insert({
+      ...basePayload,
+      old_value: safeOldValue,
+      new_value: safeNewValue,
     });
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      // Fallback if migration 008 old_value/new_value columns are not yet applied
+      await supabase.from('audit_logs').insert(basePayload);
+    }
   } catch (err) {
-    // Audit logging failures should never crash primary business transactions
     logger.warn('Audit log write skipped', {
       module: input.module,
       action: input.action,

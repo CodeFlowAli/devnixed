@@ -110,22 +110,29 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
     }
 
     const derivedPerms =
-      role === 'Super Admin' || role === 'School Admin'
+      role === 'Super Admin' ||
+      role === 'School Admin' ||
+      role === 'School Owner' ||
+      role === 'School Partner'
         ? [...ALL_SCHOOL_PERMISSIONS]
         : (auth.activeMembership?.permissions as PortalAccount['permissions']) || [];
 
     return {
       id: auth.activeMembership?.id || auth.user?.id || 'auth-user',
+      userId: auth.user?.id,
       fullName,
       email,
       password: '',
       phone: auth.user?.phone || '',
       role,
       designation:
+        auth.user?.designation ||
         auth.activeMembership?.designation ||
         (role === 'Super Admin' ? 'Platform Owner' : role),
       schoolId: role === 'Super Admin' ? null : auth.activeMembership?.schoolId || null,
       status: 'Active',
+      isPrimaryOwner: auth.activeMembership?.isPrimaryOwner,
+      ownerAccessLevel: auth.activeMembership?.ownerAccessLevel,
       permissions: derivedPerms,
       assignedClasses: auth.activeMembership?.assignedClasses || [],
       linkedStudentIds: auth.activeMembership?.linkedStudentIds || [],
@@ -165,6 +172,17 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [profileFullName, setProfileFullName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
+  const [profileDesignation, setProfileDesignation] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [emailChangeNewEmail, setEmailChangeNewEmail] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [emailChangeOtp, setEmailChangeOtp] = useState('');
+  const [emailChangeStep, setEmailChangeStep] = useState<'idle' | 'otp'>('idle');
+  const [emailChangeSaving, setEmailChangeSaving] = useState(false);
+  const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
@@ -176,11 +194,25 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const searchRef = useRef<HTMLDivElement>(null);
 
   const activeAccount = useMemo<PortalAccount>(() => {
-    if (!impersonatedAccount) return authenticatedAccount;
+    if (!impersonatedAccount) {
+      return {
+        ...authenticatedAccount,
+        fullName: auth.user?.fullName || authenticatedAccount.fullName,
+        email: auth.user?.email || authenticatedAccount.email,
+        phone: auth.user?.phone ?? authenticatedAccount.phone,
+        designation: auth.user?.designation || authenticatedAccount.designation,
+      };
+    }
     return (
       store.accounts.find((a) => a.id === impersonatedAccount.id) || impersonatedAccount
     );
-  }, [impersonatedAccount, authenticatedAccount, store.accounts]);
+  }, [impersonatedAccount, authenticatedAccount, store.accounts, auth.user]);
+
+  const isExpiredReadOnly =
+    !auth.isSuperAdmin &&
+    !impersonatedAccount &&
+    (auth.subscriptionAccessMode === 'read_only_expired' ||
+      store.subscriptionAccessMode === 'read_only_expired');
 
   const isSuperAdmin = activeAccount.role === 'Super Admin';
   const isPersonalPortal =
@@ -308,116 +340,88 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
     }
   };
 
-  // Live Contextual Notifications for Bell Popover (with Exam Alerts + Dismiss/Clear support)
+  // Server-backed, strictly tenant-scoped Notifications for Bell Popover
+  // Super Admin receives ONLY platform-level alerts (new school signups, demo enquiries, system notices).
+  // School users receive ONLY notifications scoped to their own school (expiry reminders, Super Admin notices, school announcements/exams).
   const notifications = useMemo(() => {
-    const items: { id: string; title: string; meta: string; onOpen: () => void }[] = [];
-    const dismissedSet = new Set(store.dismissedNotifications || []);
+    const items: {
+      id: string;
+      inboxId?: string;
+      title: string;
+      meta: string;
+      isRead?: boolean;
+      priority?: string;
+      onOpen: () => void;
+    }[] = [];
 
-    if (isSuperAdmin) {
-      store.schools
-        .filter((s) => getDaysRemaining(s.subscriptionEnd) <= 30)
-        .slice(0, 3)
-        .forEach((s) => {
-          const days = getDaysRemaining(s.subscriptionEnd);
-          items.push({
-            id: `sub-${s.id}`,
-            title: `${s.name} subscription ${days < 0 ? 'overdue' : `expires in ${days}d`}`,
-            meta: `${s.plan} Plan · Ends ${s.subscriptionEnd}`,
-            onOpen: () => {
-              setShowCompanyHub(false);
-              setSuperAdminModule('sa-subscriptions');
-              setNotifOpen(false);
-            },
+    const serverItems = store.inboxNotifications || [];
+    serverItems.slice(0, 20).forEach((n) => {
+      items.push({
+        id: `inbox-${n.id}`,
+        inboxId: n.id,
+        title: n.title,
+        meta: `${n.message.slice(0, 72)}${n.message.length > 72 ? '…' : ''} · ${n.createdAt.slice(0, 10)}`,
+        isRead: n.isRead,
+        priority: n.priority,
+        onOpen: () => {
+          void store.markInboxNotificationRead(n.id);
+          setShowCompanyHub(false);
+          if (isSuperAdmin) {
+            if (n.type.includes('school')) setSuperAdminModule('sa-schools');
+            else if (n.type.includes('enquiry')) setSuperAdminModule('sa-enquiries');
+            else setSuperAdminModule('sa-subscriptions');
+          } else if (!isPersonalPortal) {
+            if (n.type.includes('exam') && allowedSchoolModules.includes('exams')) {
+              setSchoolModule('exams');
+            } else if (n.type.includes('announcement') && allowedSchoolModules.includes('announcements')) {
+              setSchoolModule('announcements');
+            } else {
+              setSchoolModule('overview');
+            }
+          }
+          setNotifOpen(false);
+        },
+      });
+    });
+
+    // If no server inbox items yet, keep minimal role-isolated contextual items for immediate feedback
+    if (items.length === 0) {
+      const dismissedSet = new Set(store.dismissedNotifications || []);
+      if (isSuperAdmin) {
+        store.schools
+          .filter((s) => s.subscriptionStatus === 'pending_approval')
+          .slice(0, 3)
+          .forEach((s) => {
+            if (dismissedSet.has(`pending-school-${s.id}`)) return;
+            items.push({
+              id: `pending-school-${s.id}`,
+              title: `New school pending approval: ${s.name}`,
+              meta: `${s.adminName} · ${s.city}`,
+              isRead: false,
+              onOpen: () => {
+                setShowCompanyHub(false);
+                setSuperAdminModule('sa-schools');
+                setNotifOpen(false);
+              },
+            });
           });
-        });
-      store.demoEnquiries
-        .filter((e) => e.status === 'New')
-        .slice(0, 2)
-        .forEach((e) => {
-          items.push({
-            id: `enq-${e.id}`,
-            title: `New demo request: ${e.schoolName}`,
-            meta: `${e.fullName} · ${e.city}`,
-            onOpen: () => {
-              setShowCompanyHub(false);
-              setSuperAdminModule('sa-enquiries');
-              setNotifOpen(false);
-            },
-          });
-        });
-    } else {
-      const sid = activeAccount.schoolId || '';
-      if (!isPersonalPortal && allowedSchoolModules.includes('students')) {
-        const pending = store.students.filter(
-          (s) =>
-            s.schoolId === sid &&
-            s.status === 'Pending Approval' &&
-            (activeAccount.role !== 'Teacher' ||
-              (activeAccount.assignedClasses || []).includes(s.className))
-        );
-        if (pending.length > 0) {
-          items.push({
-            id: 'pending-admissions',
-            title: `${pending.length} student admission${pending.length > 1 ? 's' : ''} awaiting approval`,
-            meta: pending.map((p) => p.name).slice(0, 2).join(', '),
-            onOpen: () => {
-              setShowCompanyHub(false);
-              setSchoolModule('students');
-              setNotifOpen(false);
-            },
-          });
-        }
       }
-      store.examSchedules
-        .filter((ex) => ex.schoolId === sid && ex.status !== 'Completed')
-        .slice(0, 3)
-        .forEach((ex) => {
-          items.push({
-            id: `exam-${ex.id}`,
-            title: `Exam Alert: ${ex.title} (${ex.className})`,
-            meta: `${ex.startDate} to ${ex.endDate} · ${ex.examType}`,
-            onOpen: () => {
-              setShowCompanyHub(false);
-              if (!isPersonalPortal && allowedSchoolModules.includes('exams')) {
-                setSchoolModule('exams');
-              }
-              setNotifOpen(false);
-            },
-          });
-        });
-      store.announcements
-        .filter((a) => a.schoolId === sid)
-        .slice(0, 5)
-        .forEach((a) => {
-          items.push({
-            id: `ann-${a.id}`,
-            title: a.title,
-            meta: `${a.audience} · ${a.publishedDate}`,
-            onOpen: () => {
-              setShowCompanyHub(false);
-              if (!isPersonalPortal && allowedSchoolModules.includes('announcements')) {
-                setSchoolModule('announcements');
-              }
-              setNotifOpen(false);
-            },
-          });
-        });
     }
-    return items.filter((item) => !dismissedSet.has(item.id));
+    return items;
   }, [
     isSuperAdmin,
     isPersonalPortal,
-    activeAccount.schoolId,
-    activeAccount.role,
-    activeAccount.assignedClasses,
     allowedSchoolModules,
+    store.inboxNotifications,
     store.schools,
-    store.demoEnquiries,
-    store.students,
-    store.examSchedules,
-    store.announcements,
     store.dismissedNotifications,
+    store.markInboxNotificationRead,
   ]);
+
+  const unreadBellCount = useMemo(
+    () => notifications.filter((n) => !n.isRead).length,
+    [notifications]
+  );
 
   // Global Instant Search Results (Students, Teachers, Schools, Fee Receipts)
   const searchResults = useMemo(() => {
@@ -778,7 +782,10 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   // - Super Admin: can preview/inspect all School Admins & lower roles across all schools.
   // - School Admin: can preview/inspect ONLY lower roles inside their OWN school (never Super Admin, never other schools).
   // - All other roles (Accountant, Teacher, Receptionist, Parent, Student, Staff): NO role switching — own profile + Sign Out only.
-  const isSchoolAdmin = activeAccount?.role === 'School Admin';
+  const isSchoolAdmin =
+    activeAccount?.role === 'School Admin' ||
+    activeAccount?.role === 'School Owner' ||
+    activeAccount?.role === 'School Partner';
   const canSwitchDownward = isSuperAdmin || isSchoolAdmin;
 
   const downwardSwitcherGroups = useMemo(() => {
@@ -931,14 +938,18 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
             <div className="relative" ref={notifRef}>
               <button
                 type="button"
-                onClick={() => setNotifOpen((prev) => !prev)}
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  if (next) void store.refreshInboxNotifications(activeAccount.schoolId || null);
+                }}
                 className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-[#1B2231] text-slate-200 hover:border-[#0077F5] hover:text-white transition-colors cursor-pointer"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />
-                {notifications.length > 0 && (
+                {unreadBellCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#DC2626] px-1 text-[10px] font-bold text-white tabular-nums">
-                    {notifications.length}
+                    {unreadBellCount}
                   </span>
                 )}
               </button>
@@ -949,16 +960,16 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                     <div className="flex items-center gap-2">
                       <p className="text-xs font-bold text-[#12151C]">Notifications</p>
                       <span className="text-[11px] font-semibold text-[#0077F5] tabular-nums">
-                        ({notifications.length})
+                        ({unreadBellCount} unread)
                       </span>
                     </div>
-                    {notifications.length > 0 && (
+                    {unreadBellCount > 0 && (
                       <button
                         type="button"
-                        onClick={() => store.clearAllNotifications(notifications.map((n) => n.id))}
-                        className="text-[11px] font-semibold text-[#475569] hover:text-[#DC2626] cursor-pointer"
+                        onClick={() => void store.markAllInboxNotificationsRead()}
+                        className="text-[11px] font-semibold text-[#0077F5] hover:underline cursor-pointer"
                       >
-                        Clear All
+                        Mark all read
                       </button>
                     )}
                   </div>
@@ -966,29 +977,38 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                     {notifications.map((n) => (
                       <div
                         key={n.id}
-                        className="flex items-start justify-between gap-2 px-4 py-3 hover:bg-[#F6F8FC]"
+                        className={`flex items-start justify-between gap-2 px-4 py-3 hover:bg-[#F6F8FC] ${
+                          !n.isRead ? 'bg-[#F0F7FF]/55' : ''
+                        }`}
                       >
                         <button
                           type="button"
                           onClick={n.onOpen}
                           className="flex flex-1 flex-col text-left cursor-pointer min-w-0"
                         >
-                          <span className="text-xs font-semibold text-[#12151C] leading-snug">
-                            {n.title}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {!n.isRead && (
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0077F5]" />
+                            )}
+                            <span className="text-xs font-semibold text-[#12151C] leading-snug">
+                              {n.title}
+                            </span>
+                          </div>
                           <span className="mt-0.5 text-[11px] text-[#64748B] truncate">{n.meta}</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            store.dismissNotification(n.id);
-                          }}
-                          aria-label="Dismiss notification"
-                          className="mt-0.5 shrink-0 rounded-md p-1 text-[#94A3B8] hover:bg-[#E2E8F2] hover:text-[#12151C] cursor-pointer"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        {!n.isRead && n.inboxId && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void store.markInboxNotificationRead(n.inboxId!);
+                            }}
+                            aria-label="Mark read"
+                            className="mt-0.5 shrink-0 rounded-md p-1 text-[#94A3B8] hover:bg-[#E2E8F2] hover:text-[#12151C] cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     ))}
                     {notifications.length === 0 && (
@@ -1155,6 +1175,15 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                       type="button"
                       onClick={() => {
                         setSwitcherOpen(false);
+                        setProfileFullName(auth.user?.fullName || activeAccount.fullName || '');
+                        setProfilePhone(auth.user?.phone || activeAccount.phone || '');
+                        setProfileDesignation(auth.user?.designation || activeAccount.designation || '');
+                        setProfileError(null);
+                        setEmailChangeStep('idle');
+                        setEmailChangeNewEmail('');
+                        setEmailChangePassword('');
+                        setEmailChangeOtp('');
+                        setEmailChangeError(null);
                         setPwdError(null);
                         setCurrentPwd('');
                         setNewPwd('');
@@ -1196,6 +1225,32 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
 
         {/* Main Workspace Canvas */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-7">
+          {isExpiredReadOnly && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-300 bg-rose-50 px-5 py-3.5 text-rose-950">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <div>
+                  <p className="text-xs font-bold">
+                    Subscription Expired — Read-Only Access Mode Active
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-rose-800">
+                    Your school subscription ended on {activeSchool?.subscriptionEnd || 'record'}. You can view your campus records safely, but creating, editing, deleting, and exporting data are paused until renewal is confirmed.
+                  </p>
+                </div>
+              </div>
+              <a
+                href={buildWhatsAppUrl(
+                  `Subscription Renewal (${activeSchool?.name || 'School'})`,
+                  `Hello, I would like to renew the subscription for ${activeSchool?.name || 'our school'}.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 transition-colors whitespace-nowrap"
+              >
+                Renew Subscription
+              </a>
+            </div>
+          )}
           {store.syncError && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
               <div className="flex items-center gap-2">
@@ -1281,23 +1336,23 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
         </footer>
       </div>
 
-      {/* My Account & Change Password Modal */}
+      {/* My Account Profile, Verified Email Change & Password Modal */}
       {accountModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#12151C]/65 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#12151C]/65 p-4 backdrop-blur-xs overflow-y-auto"
           onClick={() => setAccountModalOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-[#E2E8F2] bg-white text-[#12151C] shadow-2xl"
+            className="my-6 max-h-[90vh] w-full max-w-lg overflow-hidden rounded-2xl border border-[#E2E8F2] bg-white text-[#12151C] shadow-2xl flex flex-col"
           >
-            <div className="flex items-center justify-between border-b border-[#E5EAF2] bg-[#12151C] px-5 py-4 text-white">
+            <div className="flex shrink-0 items-center justify-between border-b border-[#E5EAF2] bg-[#12151C] px-5 py-4 text-white">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0077F5] text-xs font-bold text-white">
                   {userInitials}
                 </div>
                 <div>
-                  <h3 className="font-display text-sm font-bold">My Account</h3>
+                  <h3 className="font-display text-sm font-bold">My Account Settings</h3>
                   <p className="text-[11px] text-slate-300">
                     {activeAccount.role} · {activeSchool?.name || 'Platform HQ'}
                   </p>
@@ -1313,27 +1368,188 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
               </button>
             </div>
 
-            <div className="p-5 space-y-5">
-              <div className="rounded-xl border border-[#E2E8F2] bg-[#F8FAFC] p-3.5 text-xs space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#64748B]">Full Name</span>
-                  <span className="font-semibold text-[#12151C]">{activeAccount.fullName}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#64748B]">Email</span>
-                  <span className="font-semibold text-[#12151C]">{activeAccount.email}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[#64748B]">Role</span>
-                  <span className="font-semibold text-[#0077F5]">{activeAccount.role}</span>
-                </div>
-                {activeSchool?.name && (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#64748B]">Campus</span>
-                    <span className="font-semibold text-[#12151C]">{activeSchool.name}</span>
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {/* 1. Profile Details (Persisted directly to Supabase users + live header sync) */}
+              {!impersonatedAccount && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setProfileError(null);
+                    if (profileFullName.trim().length < 2) {
+                      setProfileError('Full name must be at least 2 characters.');
+                      return;
+                    }
+                    setProfileSaving(true);
+                    try {
+                      await auth.updateUserProfile({
+                        fullName: profileFullName.trim(),
+                        phone: profilePhone.trim(),
+                        designation: profileDesignation.trim(),
+                      });
+                      void store.refreshWorkspace(activeAccount.schoolId || undefined);
+                      showToast('Profile saved and updated across your workspace');
+                    } catch (err) {
+                      setProfileError(
+                        err instanceof Error ? err.message : 'Unable to save profile.'
+                      );
+                    } finally {
+                      setProfileSaving(false);
+                    }
+                  }}
+                  className="space-y-3 rounded-xl border border-[#E2E8F2] bg-[#F8FAFC] p-4"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-[#12151C]">
+                      <User className="h-3.5 w-3.5 text-[#0077F5]" />
+                      Profile Details
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#0077F5]">
+                      {activeAccount.role}
+                    </span>
                   </div>
-                )}
-              </div>
+                  {profileError && (
+                    <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      {profileError}
+                    </p>
+                  )}
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#475569]">
+                        Full Name *
+                      </label>
+                      <input
+                        required
+                        value={profileFullName}
+                        onChange={(e) => setProfileFullName(e.target.value)}
+                        className="w-full rounded-xl border border-[#DCE3EF] bg-white px-3 py-2 text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#475569]">
+                        Phone Number
+                      </label>
+                      <input
+                        value={profilePhone}
+                        onChange={(e) => setProfilePhone(e.target.value)}
+                        placeholder="+92 300 0000000"
+                        className="w-full rounded-xl border border-[#DCE3EF] bg-white px-3 py-2 text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[11px] font-semibold text-[#475569]">
+                        Designation / Title
+                      </label>
+                      <input
+                        value={profileDesignation}
+                        onChange={(e) => setProfileDesignation(e.target.value)}
+                        className="w-full rounded-xl border border-[#DCE3EF] bg-white px-3 py-2 text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={profileSaving}
+                      className="rounded-xl bg-[#0077F5] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0065D1] disabled:opacity-60 cursor-pointer"
+                    >
+                      {profileSaving ? 'Saving Profile...' : 'Save Profile'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* 2. Verified Email Change (OTP) */}
+              {!impersonatedAccount && (
+                <div className="space-y-2.5 rounded-xl border border-[#E2E8F2] bg-white p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#12151C]">Login Email Address</span>
+                    <span className="truncate text-[11px] font-medium text-[#64748B]">
+                      {activeAccount.email}
+                    </span>
+                  </div>
+                  {emailChangeError && (
+                    <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      {emailChangeError}
+                    </p>
+                  )}
+                  {emailChangeStep === 'idle' ? (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="email"
+                        value={emailChangeNewEmail}
+                        onChange={(e) => setEmailChangeNewEmail(e.target.value)}
+                        placeholder="New email address"
+                        className="w-full rounded-xl border border-[#DCE3EF] px-3 py-2 text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                      <input
+                        type="password"
+                        value={emailChangePassword}
+                        onChange={(e) => setEmailChangePassword(e.target.value)}
+                        placeholder="Confirm current password"
+                        className="w-full rounded-xl border border-[#DCE3EF] px-3 py-2 text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                      <div className="sm:col-span-2 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={emailChangeSaving || !emailChangeNewEmail.trim() || !emailChangePassword}
+                          onClick={async () => {
+                            setEmailChangeError(null);
+                            setEmailChangeSaving(true);
+                            try {
+                              await auth.requestEmailChange(emailChangeNewEmail.trim(), emailChangePassword);
+                              setEmailChangeStep('otp');
+                              showToast('Verification OTP sent to your new email address');
+                            } catch (err) {
+                              setEmailChangeError(
+                                err instanceof Error ? err.message : 'Unable to request email change.'
+                              );
+                            } finally {
+                              setEmailChangeSaving(false);
+                            }
+                          }}
+                          className="rounded-xl border border-[#0077F5] px-3.5 py-1.5 text-xs font-semibold text-[#0077F5] hover:bg-[#0077F5]/5 disabled:opacity-50 cursor-pointer"
+                        >
+                          {emailChangeSaving ? 'Sending OTP...' : 'Send Email Verification OTP'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={emailChangeOtp}
+                        onChange={(e) => setEmailChangeOtp(e.target.value)}
+                        placeholder="Enter 6-digit OTP"
+                        className="flex-1 rounded-xl border border-[#DCE3EF] px-3 py-2 font-mono text-xs focus:border-[#0077F5] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={emailChangeSaving || emailChangeOtp.trim().length < 6}
+                        onClick={async () => {
+                          setEmailChangeError(null);
+                          setEmailChangeSaving(true);
+                          try {
+                            await auth.confirmEmailChange(emailChangeOtp.trim());
+                            setEmailChangeStep('idle');
+                            setEmailChangeNewEmail('');
+                            setEmailChangePassword('');
+                            setEmailChangeOtp('');
+                            showToast('Login email verified and updated');
+                          } catch (err) {
+                            setEmailChangeError(
+                              err instanceof Error ? err.message : 'Invalid or expired OTP.'
+                            );
+                          } finally {
+                            setEmailChangeSaving(false);
+                          }
+                        }}
+                        className="rounded-xl bg-[#0077F5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0065D1] disabled:opacity-50 cursor-pointer"
+                      >
+                        Confirm Email
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {canToggleFamilyPortal && !impersonatedAccount && (
                 <div className="rounded-xl border border-[#E2E8F2] bg-white p-3.5">

@@ -57,6 +57,7 @@ import { PERMISSION_LABELS } from '../../data/dashboardMockData';
 import {
   AttendanceStatus,
   ExamResultRecord,
+  FeeRecord,
   FeeStructureItem,
   PortalAccount,
   SchoolModuleId,
@@ -93,6 +94,7 @@ import {
   ExpenseFormModal,
   FeePaymentFormModal,
   IncomeFormModal,
+  RecordFeePaymentModal,
   StaffAccessModal,
   StaffMemberFormModal,
   StudentFormModal,
@@ -142,7 +144,12 @@ export const SCHOOL_NAV_ITEMS: {
 ];
 
 export function getAllowedSchoolModules(account: PortalAccount): SchoolModuleId[] {
-  if (account.role === 'School Admin' || account.role === 'Super Admin') {
+  if (
+    account.role === 'School Admin' ||
+    account.role === 'School Owner' ||
+    account.role === 'School Partner' ||
+    account.role === 'Super Admin'
+  ) {
     return SCHOOL_NAV_ITEMS.map((item) => item.id);
   }
   const allowed: SchoolModuleId[] = ['overview'];
@@ -180,7 +187,20 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
   const school = store.schools.find((s) => s.id === schoolId) || store.schools[0];
   const branding = store.getSchoolBranding(schoolId);
 
-  const isOwner = account.role === 'School Admin';
+  const isOwner =
+    account.role === 'School Admin' ||
+    account.role === 'School Owner' ||
+    account.role === 'School Partner';
+  const isReadOnlyExpired = store.subscriptionAccessMode === 'read_only_expired';
+  const guardWrite = (actionLabel = 'make changes'): boolean => {
+    if (isReadOnlyExpired) {
+      onToast(
+        `Subscription expired — workspace is in read-only mode. Please renew to ${actionLabel}.`
+      );
+      return false;
+    }
+    return true;
+  };
   const isTeacher = account.role === 'Teacher';
   const isReceptionist = account.role === 'Receptionist';
   const canAccess = (mod: SchoolModuleId) =>
@@ -297,18 +317,27 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
   const schoolUserAccounts = useMemo(
     () =>
       store.accounts.filter(
-        (a) => a.schoolId === schoolId && a.role !== 'School Admin' && a.role !== 'Super Admin'
+        (a) =>
+          a.schoolId === schoolId &&
+          a.role !== 'Super Admin' &&
+          !['Teacher', 'Student', 'Parent'].includes(a.role)
       ),
     [store.accounts, schoolId]
   );
 
   const staffSeatAccounts = useMemo(
     () =>
-      schoolUserAccounts.filter((a) =>
-        ['Teacher', 'Accountant', 'Receptionist', 'Staff'].includes(a.role)
+      schoolUserAccounts.filter(
+        (a) =>
+          !a.isPrimaryOwner &&
+          ['School Owner', 'School Partner', 'School Admin', 'Accountant', 'Receptionist', 'Staff'].includes(
+            a.role
+          )
       ),
     [schoolUserAccounts]
   );
+  const maxOwnerSeats = store.seatSummary?.maxAdditionalOwners ?? school?.maxAdditionalOwners ?? 5;
+  const usedOwnerSeats = store.seatSummary?.additionalOwnersUsed ?? staffSeatAccounts.length;
 
   const resolveTeacherAssignedClasses = (teacher: TeacherRecord): string[] => {
     const linkedAcc = store.accounts.find(
@@ -425,6 +454,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
   const [staffMemberModalOpen, setStaffMemberModalOpen] = useState(false);
   const [classModalOpen, setClassModalOpen] = useState(false);
   const [feeModalOpen, setFeeModalOpen] = useState(false);
+  const [partialPaymentFee, setPartialPaymentFee] = useState<FeeRecord | null>(null);
   const [incomeModalOpen, setIncomeModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [examModalRecord, setExamModalRecord] = useState<ExamResultRecord | null>(null);
@@ -3110,20 +3140,47 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                         <td className="px-5 py-3.5">
                           <div className="flex justify-end gap-1.5">
                             {f.status !== 'Paid' && f.status !== 'Free' && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isReadOnlyExpired}
+                                  onClick={() => {
+                                    if (!guardWrite('record fee payments')) return;
+                                    setPartialPaymentFee(f);
+                                  }}
+                                  className="rounded-lg border border-[#0077F5] bg-[#EBF4FF] px-2.5 py-1.5 text-xs font-semibold text-[#0077F5] hover:bg-[#0077F5] hover:text-white disabled:opacity-50 cursor-pointer"
+                                >
+                                  Pay / Partial
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isReadOnlyExpired}
+                                  onClick={() => {
+                                    if (!guardWrite('mark fees paid')) return;
+                                    store.markFeePaid(f.id);
+                                    onToast(`Marked ${f.receiptNo} as Paid & synced Fee Income`);
+                                  }}
+                                  className="rounded-lg bg-[#16A34A] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] disabled:opacity-50 cursor-pointer"
+                                >
+                                  Mark Paid
+                                </button>
+                              </>
+                            )}
+                            {(f.status === 'Paid' || f.status === 'Partial') && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  store.markFeePaid(f.id);
-                                  onToast(`Marked ${f.receiptNo} as Paid & synced Fee Income`);
-                                }}
-                                className="rounded-lg bg-[#16A34A] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#15803D] cursor-pointer"
+                                onClick={() => setPartialPaymentFee(f)}
+                                className="rounded-lg border border-[#D8E0EC] px-2.5 py-1.5 text-xs font-semibold text-[#475569] hover:border-[#0077F5] hover:text-[#0077F5] cursor-pointer"
+                                title="View payment installment history"
                               >
-                                Mark Paid
+                                History
                               </button>
                             )}
                             <button
                               type="button"
-                              onClick={() =>
+                              disabled={isReadOnlyExpired}
+                              onClick={() => {
+                                if (!guardWrite('print or download receipts')) return;
                                 setPrintableDoc({
                                   kind:
                                     f.status === 'Paid' || f.status === 'Free'
@@ -3131,9 +3188,9 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                                       : 'fee-voucher',
                                   fee: f,
                                   student: schoolStudents.find((s) => s.id === f.studentId),
-                                })
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#D8E0EC] px-2.5 py-1.5 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] cursor-pointer"
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D8E0EC] px-2.5 py-1.5 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] disabled:opacity-50 cursor-pointer"
                             >
                               <Printer className="h-3.5 w-3.5" />
                               <span>
@@ -3874,33 +3931,60 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="text-xs font-semibold text-[#0077F5]">
-                Campus Role Access Control
+                Campus Owner &amp; Co-Admin Governance
               </p>
               <h1 className="mt-1 font-display text-2xl font-bold text-[#12151C]">
-                School Users & Role Access ({staffSeatAccounts.length} / 5 co-admin &amp; staff seats · {schoolUserAccounts.length} total)
+                Owners, Partners &amp; Admin Seats ({usedOwnerSeats} / {maxOwnerSeats} additional seats)
               </h1>
               <p className="mt-1 text-sm text-[#475569]">
-                Up to 5 co-admin &amp; staff logins (Teacher, Accountant, Receptionist, Staff) plus
-                shared Parent &amp; Student family logins. Credentials are sent directly via Gmail.
+                Grant School Partner, Co-Owner, Accountant, or Receptionist access (up to {maxOwnerSeats} additional seats alongside the Primary Owner).
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setStaffAccessModal({ open: true, editing: null })}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#0077F5] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0065D1] cursor-pointer"
+              disabled={isReadOnlyExpired || usedOwnerSeats >= maxOwnerSeats}
+              onClick={() => {
+                if (!guardWrite('create owner or partner accounts')) return;
+                setStaffAccessModal({ open: true, editing: null });
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0077F5] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0065D1] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
             >
               <KeyRound className="h-4 w-4" />
-              <span>Create User Account</span>
+              <span>Add Owner / Partner / Admin</span>
             </button>
+          </div>
+
+          <div className="rounded-2xl border border-[#D8E6FA] bg-[#F4F8FF] px-4 py-3 text-xs text-[#334155] flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong className="text-[#0077F5]">Dedicated Portal Modules:</strong> Create{' '}
+              <strong>Teacher</strong> logins inside <strong>Teachers &amp; Staff</strong>, and{' '}
+              <strong>Student / Parent</strong> logins inside <strong>Students &amp; Admissions</strong>.
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectModule('teachers')}
+                className="rounded-lg border border-[#0077F5]/30 bg-white px-2.5 py-1 font-semibold text-[#0077F5] hover:bg-[#0077F5] hover:text-white cursor-pointer"
+              >
+                Go to Teachers
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectModule('students')}
+                className="rounded-lg border border-[#0077F5]/30 bg-white px-2.5 py-1 font-semibold text-[#0077F5] hover:bg-[#0077F5] hover:text-white cursor-pointer"
+              >
+                Go to Students
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto rounded-2xl border border-[#E2E8F2] bg-white">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#E5EAF2] bg-[#F6F8FC] text-xs text-[#475569]">
                 <tr>
-                  <th className="px-5 py-3.5 font-semibold">User & Role</th>
+                  <th className="px-5 py-3.5 font-semibold">User &amp; Role</th>
                   <th className="px-4 py-3.5 font-semibold">Portal Credentials</th>
-                  <th className="px-4 py-3.5 font-semibold">Scope / Permissions</th>
+                  <th className="px-4 py-3.5 font-semibold">Access Level / Permissions</th>
                   <th className="px-4 py-3.5 font-semibold">Status</th>
                   <th className="px-5 py-3.5 text-right font-semibold">Controls</th>
                 </tr>
@@ -3908,10 +3992,18 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
               <tbody className="divide-y divide-[#F1F5F9]">
                 {schoolUserAccounts.map((acc) => {
                   const revealed = !!revealedStaffPwd[acc.id];
+                  const isPrimary = Boolean(acc.isPrimaryOwner);
                   return (
                     <tr key={acc.id} className="hover:bg-[#F8FAFC]">
                       <td className="px-5 py-3.5">
-                        <p className="font-semibold text-[#12151C]">{acc.fullName}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-semibold text-[#12151C]">{acc.fullName}</p>
+                          {isPrimary && (
+                            <span className="rounded-md bg-[#0077F5]/10 px-2 py-0.5 text-[10px] font-bold text-[#0077F5]">
+                              Primary Owner
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs font-semibold text-[#0077F5]">
                           {acc.role} ·{' '}
                           <span className="font-normal text-[#64748B]">{acc.designation}</span>
@@ -3923,7 +4015,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                         </p>
                         <div className="mt-1 flex items-center gap-2 text-xs text-[#64748B]">
                           <span className="font-mono">
-                            {revealed ? acc.password : '••••••••'}
+                            {revealed ? acc.password || 'Protected' : '••••••••'}
                           </span>
                           <button
                             type="button"
@@ -3942,7 +4034,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                             type="button"
                             onClick={() => {
                               navigator.clipboard?.writeText(
-                                `DevNixEdu (${acc.role})\nEmail: ${acc.email}\nPassword: ${acc.password}`
+                                `DevNixEdu (${acc.role})\nEmail: ${acc.email}\nPassword: ${acc.password || '(set via reset)'}`
                               );
                               setCopiedStaffId(acc.id);
                               onToast(`Copied credentials for ${acc.fullName}`);
@@ -3959,39 +4051,13 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                         </div>
                       </td>
                       <td className="px-4 py-3.5 text-xs text-[#475569] max-w-[260px]">
-                        {acc.role === 'Parent' || acc.role === 'Student' ? (
-                          <span>
-                            Linked Students: {(acc.linkedStudentIds || []).length || 1}
-                          </span>
-                        ) : acc.role === 'Staff' ? (
-                          <span>Campus Duties, Attendance & Salary Slip</span>
-                        ) : acc.role === 'Teacher' ? (
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap gap-1">
-                              {(acc.assignedClasses || []).length > 0 ? (
-                                acc.assignedClasses.map((cls) => (
-                                  <span
-                                    key={cls}
-                                    className="rounded-md bg-[#EBF4FF] px-1.5 py-0.5 text-[10px] font-bold text-[#0077F5]"
-                                  >
-                                    {cls}
-                                  </span>
-                                ))
-                              ) : (
-                                <span className="text-[11px] font-semibold text-rose-600">
-                                  No Classes Assigned
-                                </span>
-                              )}
-                            </div>
-                            <span className="line-clamp-1 text-[11px] text-[#64748B]">
-                              {acc.permissions.map((p) => PERMISSION_LABELS[p]?.label || p).join(', ')}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="line-clamp-2">
-                            {acc.permissions.map((p) => PERMISSION_LABELS[p]?.label || p).join(', ')}
-                          </span>
-                        )}
+                        <span className="line-clamp-2">
+                          {isPrimary
+                            ? 'Full Primary School Ownership (Protected)'
+                            : acc.ownerAccessLevel === 'full'
+                            ? 'Full Administrative Access'
+                            : acc.permissions.map((p) => PERMISSION_LABELS[p]?.label || p).join(', ')}
+                        </span>
                       </td>
                       <td className="px-4 py-3.5 text-xs font-bold">
                         <span
@@ -4004,32 +4070,6 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                       </td>
                       <td className="px-5 py-3.5">
                         <div className="flex items-center justify-end gap-1.5">
-                          {acc.role === 'Teacher' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const matchedTeacher = schoolTeachers.find(
-                                  (t) =>
-                                    t.email.toLowerCase() === acc.email.toLowerCase() ||
-                                    t.name.toLowerCase() === acc.fullName.toLowerCase()
-                                );
-                                setTeacherScheduleTarget({
-                                  teacherName: acc.fullName,
-                                  teacherEmail: acc.email,
-                                  teacherPhone: acc.phone,
-                                  subject: matchedTeacher?.subject || acc.designation,
-                                  accountId: acc.id,
-                                  teacherRecordId: matchedTeacher?.id,
-                                  initialAssignedClasses: acc.assignedClasses || [],
-                                });
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#D8E0EC] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#12151C] hover:border-[#0077F5] hover:text-[#0077F5] cursor-pointer"
-                              title="Manage assigned classes and weekly schedule"
-                            >
-                              <Clock className="h-3.5 w-3.5" />
-                              <span>Schedule</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => onPreviewStaffAccount(acc)}
@@ -4038,28 +4078,45 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
                             <span>Preview</span>
                             <ArrowUpRight className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setStaffAccessModal({ open: true, editing: acc })}
-                            className="rounded-lg border border-[#D8E0EC] p-1.5 text-[#475569] hover:border-[#0077F5] hover:text-[#0077F5] cursor-pointer"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              store.toggleAccountStatus(acc.id);
-                              onToast(`Updated account status for ${acc.fullName}`);
-                            }}
-                            className="rounded-lg border border-[#D8E0EC] px-2.5 py-1.5 text-xs font-semibold text-[#475569] hover:border-[#12151C] hover:text-[#12151C] cursor-pointer"
-                          >
-                            {acc.status === 'Active' ? 'Suspend' : 'Activate'}
-                          </button>
+                          {!isPrimary && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isReadOnlyExpired}
+                                onClick={() => {
+                                  if (!guardWrite('edit access permissions')) return;
+                                  setStaffAccessModal({ open: true, editing: acc });
+                                }}
+                                className="rounded-lg border border-[#D8E0EC] p-1.5 text-[#475569] hover:border-[#0077F5] hover:text-[#0077F5] disabled:opacity-50 cursor-pointer"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isReadOnlyExpired}
+                                onClick={() => {
+                                  if (!guardWrite('change account status')) return;
+                                  store.toggleAccountStatus(acc.id);
+                                  onToast(`Updated account status for ${acc.fullName}`);
+                                }}
+                                className="rounded-lg border border-[#D8E0EC] px-2.5 py-1.5 text-xs font-semibold text-[#475569] hover:border-[#12151C] hover:text-[#12151C] disabled:opacity-50 cursor-pointer"
+                              >
+                                {acc.status === 'Active' ? 'Suspend' : 'Activate'}
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>
                   );
                 })}
+                {schoolUserAccounts.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-8 text-center text-xs text-[#64748B]">
+                      No additional Owner, Partner, or Admin accounts added yet.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -4071,6 +4128,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
          ============================================================ */}
       {studentModal.open && (
         <StudentFormModal
+          key={studentModal.editing?.id || 'new-student'}
           schoolId={schoolId}
           availableClasses={allSchoolClassNames}
           feeStructures={schoolFeeStructures}
@@ -4078,6 +4136,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
           defaultStatus={isReceptionist ? 'Pending Approval' : 'Active'}
           onClose={() => setStudentModal({ open: false, editing: null })}
           onSave={(data) => {
+            if (!guardWrite('save student records')) return;
             if (studentModal.editing) {
               store.updateStudent(studentModal.editing.id, data);
               onToast(`Updated student record for ${data.name}`);
@@ -4100,6 +4159,7 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
           availableClasses={allSchoolClassNames}
           onClose={() => setBulkImportOpen(false)}
           onImport={(rows) => {
+            if (!guardWrite('import students')) return;
             const count = store.bulkImportStudents(rows);
             setBulkImportOpen(false);
             onToast(`Bulk imported ${count} students into registry`);
@@ -4109,11 +4169,13 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
 
       {teacherModal.open && (
         <TeacherFormModal
+          key={teacherModal.editing?.id || 'new-teacher'}
           schoolId={schoolId}
           availableClasses={allSchoolClassNames}
           existing={teacherModal.editing}
           onClose={() => setTeacherModal({ open: false, editing: null })}
           onSave={async (data) => {
+            if (!guardWrite('save teacher records')) return;
             if (teacherModal.editing) {
               store.updateTeacher(teacherModal.editing.id, data);
               onToast(`Updated faculty record for ${data.name}`);
@@ -4293,11 +4355,12 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
           schoolName={school?.name || branding.schoolName}
           students={schoolStudents}
           availableClasses={allSchoolClassNames}
-          staffSeatsUsed={staffSeatAccounts.length}
-          maxStaffSeats={5}
+          staffSeatsUsed={usedOwnerSeats}
+          maxStaffSeats={maxOwnerSeats}
           existing={staffAccessModal.editing}
           onClose={() => setStaffAccessModal({ open: false, editing: null })}
           onSave={async (data) => {
+            if (!guardWrite('update school access seats')) return;
             if (staffAccessModal.editing) {
               const res = await store.updateAccount(staffAccessModal.editing.id, data);
               onToast(
@@ -4314,6 +4377,22 @@ export const SchoolOwnerDashboard: React.FC<SchoolOwnerDashboardProps> = ({
               );
             }
             setStaffAccessModal({ open: false, editing: null });
+          }}
+        />
+      )}
+
+      {partialPaymentFee && (
+        <RecordFeePaymentModal
+          fee={partialPaymentFee}
+          onClose={() => setPartialPaymentFee(null)}
+          fetchPayments={store.fetchFeePayments}
+          onRecordPayment={async (payload) => {
+            if (!guardWrite('record payments')) return;
+            const res = await store.recordPartialFeePayment(partialPaymentFee.id, payload);
+            setPartialPaymentFee(res.fee);
+            onToast(
+              `Recorded ${formatPKR(payload.amountPKR)} payment for ${partialPaymentFee.studentName} · Remaining Due: ${formatPKR(res.fee.dueAmount)}`
+            );
           }}
         />
       )}

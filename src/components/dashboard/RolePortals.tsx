@@ -915,14 +915,16 @@ export const StudentPortalView: React.FC<{
     const matched = store.students.filter(
       (s) =>
         s.schoolId === schoolId &&
-        (linked.includes(s.id) ||
+        ((account.userId && s.userId === account.userId) ||
+          (emailLower && s.studentEmail?.trim().toLowerCase() === emailLower) ||
+          linked.includes(s.id) ||
           (emailLower && s.guardianEmail?.trim().toLowerCase() === emailLower))
     );
     if (matched.length > 0) return matched;
     return account.id.startsWith('demo-')
       ? store.students.filter((s) => s.schoolId === schoolId).slice(0, 1)
       : [];
-  }, [store.students, account.linkedStudentIds, account.email, account.id, schoolId]);
+  }, [store.students, account.linkedStudentIds, account.email, account.id, account.userId, schoolId]);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(myStudents[0]?.id || '');
 

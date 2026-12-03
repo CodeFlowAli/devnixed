@@ -7,7 +7,7 @@ import {
   setAuthAccessToken,
   setOnUnauthorizedHandler,
 } from '../services/apiClient';
-import { SubscriptionPlanTier, UserRole } from '../types';
+import { SchoolAccessMode, SubscriptionPlanTier, UserRole } from '../types';
 
 export interface BackendSetupStatus {
   supabaseConfigured: boolean;
@@ -36,6 +36,8 @@ export interface AuthMembership {
   roleId: string | null;
   roleName: string;
   designation: string;
+  isPrimaryOwner?: boolean;
+  ownerAccessLevel?: string;
   permissions: string[];
   assignedClasses: string[];
   linkedStudentIds: string[];
@@ -61,6 +63,7 @@ export interface AuthSessionResponse {
   user: AuthUser;
   memberships: AuthMembership[];
   activeSchoolId: string | null;
+  subscriptionAccessMode?: SchoolAccessMode;
 }
 
 export interface VerifyOtpResponse {
@@ -85,6 +88,7 @@ interface AuthContextValue {
   memberships: AuthMembership[];
   activeMembership: AuthMembership | null;
   activeSchoolId: string | null;
+  subscriptionAccessMode: SchoolAccessMode;
   isSuperAdmin: boolean;
   isAuthenticated: boolean;
   isInitializing: boolean;
@@ -119,6 +123,16 @@ interface AuthContextValue {
   resetPassword: (token: string, newPassword: string) => Promise<void>;
   resetPasswordWithOtp: (email: string, otp: string, newPassword: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  updateUserProfile: (payload: {
+    fullName?: string;
+    phone?: string;
+    designation?: string;
+  }) => Promise<AuthUser>;
+  requestEmailChange: (
+    newEmail: string,
+    currentPassword: string
+  ) => Promise<{ dispatched: boolean; pendingEmail: string; expiresMinutes: number }>;
+  confirmEmailChange: (otp: string) => Promise<AuthUser>;
   switchSchool: (schoolId: string | null) => Promise<void>;
   logout: () => Promise<void>;
   logoutAllDevices: () => Promise<void>;
@@ -132,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<AuthUser | null>(null);
   const [memberships, setMemberships] = useState<AuthMembership[]>([]);
   const [activeSchoolId, setActiveSchoolId] = useState<string | null>(null);
+  const [subscriptionAccessMode, setSubscriptionAccessMode] = useState<SchoolAccessMode>('active');
   const [preferredPortalRole, setPreferredPortalRole] = useState<UserRole | null>(() => {
     try {
       const saved = sessionStorage.getItem('devnix_preferred_portal_role');
@@ -149,6 +164,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     setMemberships([]);
     setActiveSchoolId(null);
+    setSubscriptionAccessMode('active');
     setPreferredPortalRole(null);
     try {
       sessionStorage.removeItem('devnix_preferred_portal_role');
@@ -163,6 +179,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(payload.user);
     setMemberships(payload.memberships || []);
     setActiveSchoolId(payload.activeSchoolId);
+    setSubscriptionAccessMode(payload.subscriptionAccessMode || 'active');
   }, []);
 
   const refreshHealthStatus = useCallback(async () => {
@@ -368,14 +385,87 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await apiClient.post('/auth/change-password', { currentPassword, newPassword });
   }, []);
 
+  const updateUserProfile = useCallback(
+    async (payload: { fullName?: string; phone?: string; designation?: string }): Promise<AuthUser> => {
+      const res = await apiClient.patch<{
+        id: string;
+        fullName?: string;
+        full_name?: string;
+        email: string;
+        phone?: string;
+        designation?: string;
+        isEmailVerified?: boolean;
+        isActive?: boolean;
+        status?: string;
+      }>('/users/profile', payload);
+      const d = res.data;
+      const updatedUser: AuthUser = {
+        id: d.id || user?.id || '',
+        fullName: d.fullName || d.full_name || payload.fullName || user?.fullName || '',
+        email: d.email || user?.email || '',
+        phone: d.phone ?? payload.phone ?? user?.phone ?? '',
+        designation: d.designation ?? payload.designation ?? user?.designation ?? '',
+        isEmailVerified: d.isEmailVerified ?? user?.isEmailVerified ?? true,
+        isActive: d.isActive ?? user?.isActive ?? true,
+        status: d.status ?? user?.status ?? 'active',
+      };
+      setUser(updatedUser);
+      if (payload.designation !== undefined) {
+        setMemberships((prev) =>
+          prev.map((m) =>
+            m.schoolId === activeSchoolId ? { ...m, designation: updatedUser.designation } : m
+          )
+        );
+      }
+      return updatedUser;
+    },
+    [user, activeSchoolId]
+  );
+
+  const requestEmailChange = useCallback(async (newEmail: string, currentPassword: string) => {
+    const res = await apiClient.post<{
+      dispatched: boolean;
+      pendingEmail: string;
+      expiresMinutes: number;
+    }>('/users/profile/email-change/request', { newEmail, currentPassword });
+    return res.data;
+  }, []);
+
+  const confirmEmailChange = useCallback(
+    async (otp: string): Promise<AuthUser> => {
+      const res = await apiClient.post<{ email: string; fullName?: string }>('/users/profile/email-change/confirm', {
+        otp,
+      });
+      const updatedUser: AuthUser = {
+        ...(user || {
+          id: '',
+          fullName: '',
+          email: '',
+          phone: '',
+          designation: '',
+          isEmailVerified: true,
+          isActive: true,
+          status: 'active',
+        }),
+        email: res.data.email || user?.email || '',
+        isEmailVerified: true,
+      };
+      setUser(updatedUser);
+      return updatedUser;
+    },
+    [user]
+  );
+
   const switchSchool = useCallback(async (schoolId: string | null) => {
-    const res = await apiClient.post<{ activeSchoolId: string | null; accessToken: string }>(
-      '/memberships/switch',
-      { schoolId }
-    );
+    const res = await apiClient.post<{
+      activeSchoolId: string | null;
+      accessToken: string;
+      subscriptionAccessMode?: SchoolAccessMode;
+    }>('/memberships/switch', { schoolId });
     setAuthAccessToken(res.data.accessToken);
     setActiveApiSchoolId(res.data.activeSchoolId);
     setActiveSchoolId(res.data.activeSchoolId);
+    setSubscriptionAccessMode(res.data.subscriptionAccessMode || 'active');
   }, []);
 
   const logout = useCallback(async () => {
@@ -411,6 +501,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberships,
       activeMembership,
       activeSchoolId,
+      subscriptionAccessMode,
       isSuperAdmin,
       isAuthenticated: Boolean(user),
       isInitializing,
@@ -427,6 +518,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       resetPassword,
       resetPasswordWithOtp,
       changePassword,
+      updateUserProfile,
+      requestEmailChange,
+      confirmEmailChange,
       switchSchool,
       logout,
       logoutAllDevices,
@@ -438,6 +532,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberships,
       activeMembership,
       activeSchoolId,
+      subscriptionAccessMode,
       isSuperAdmin,
       isInitializing,
       preferredPortalRole,
@@ -453,6 +548,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       resetPassword,
       resetPasswordWithOtp,
       changePassword,
+      updateUserProfile,
+      requestEmailChange,
+      confirmEmailChange,
       switchSchool,
       logout,
       logoutAllDevices,

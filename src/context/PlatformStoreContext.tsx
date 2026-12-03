@@ -21,14 +21,20 @@ import {
   ExamResultRecord,
   ExamScheduleRecord,
   ExpenseRecord,
+  FeePaymentEntry,
   FeeRecord,
   FeeStructureItem,
   IncomeRecord,
   LoginHistoryEntry,
+  NotificationInboxItem,
+  OwnerSeatSummary,
   PortalAccount,
+  SchoolAccessMode,
   SchoolAnnouncement,
   SchoolBranding,
+  SchoolOwnerSummary,
   SchoolPermissionKey,
+  SchoolQuotaUsage,
   SchoolStatus,
   SchoolTenant,
   SubscriptionAdminAction,
@@ -36,7 +42,9 @@ import {
   StudentAttendanceRecord,
   StudentRecord,
   SubjectRecord,
+  SubscriptionHistoryEntry,
   SubscriptionInvoice,
+  SubscriptionPlanConfig,
   SubscriptionPlanTier,
   TeacherRecord,
   TimetableSlot,
@@ -46,6 +54,10 @@ import { useAuth } from './AuthContext';
 
 export interface PlatformState {
   schools: SchoolTenant[];
+  subscriptionPlans: SubscriptionPlanConfig[];
+  quotaUsage: SchoolQuotaUsage | null;
+  subscriptionAccessMode: SchoolAccessMode;
+  seatSummary: OwnerSeatSummary | null;
   brandings: Record<string, SchoolBranding>;
   sessions: AcademicSession[];
   subjects: SubjectRecord[];
@@ -69,6 +81,8 @@ export interface PlatformState {
   exams: ExamResultRecord[];
   timetable: TimetableSlot[];
   announcements: SchoolAnnouncement[];
+  inboxNotifications: NotificationInboxItem[];
+  unreadNotificationsCount: number;
   dismissedNotifications: string[];
   activityLogs: ActivityLogEntry[];
   loginHistory: LoginHistoryEntry[];
@@ -78,6 +92,10 @@ export interface PlatformState {
 
 const getEmptyState = (): PlatformState => ({
   schools: [],
+  subscriptionPlans: [],
+  quotaUsage: null,
+  subscriptionAccessMode: 'active',
+  seatSummary: null,
   brandings: {},
   sessions: [],
   subjects: [],
@@ -108,6 +126,8 @@ const getEmptyState = (): PlatformState => ({
   exams: [],
   timetable: [],
   announcements: [],
+  inboxNotifications: [],
+  unreadNotificationsCount: 0,
   dismissedNotifications: [],
   activityLogs: [],
   loginHistory: [],
@@ -177,10 +197,36 @@ export function generateSecurePassword(prefix = 'DNX'): string {
 
 // --- Supabase row -> Frontend model mappers ---
 
+function mapSchoolOwnerRow(o: Record<string, unknown>): SchoolOwnerSummary {
+  return {
+    membershipId: String(o.membershipId || o.membership_id || o.id || ''),
+    userId: String(o.userId || o.user_id || ''),
+    fullName: String(o.fullName || o.full_name || 'School Admin'),
+    email: String(o.email || ''),
+    phone: String(o.phone || ''),
+    roleName: String(o.roleName || o.role_name || 'School Admin'),
+    designation: String(o.designation || o.roleName || o.role_name || 'School Owner'),
+    isPrimaryOwner: Boolean(o.isPrimaryOwner ?? o.is_primary_owner ?? false),
+    ownerAccessLevel: o.ownerAccessLevel
+      ? String(o.ownerAccessLevel)
+      : o.owner_access_level
+      ? String(o.owner_access_level)
+      : undefined,
+    status: String(o.status || 'Active'),
+    createdAt: o.createdAt
+      ? String(o.createdAt).slice(0, 10)
+      : o.created_at
+      ? String(o.created_at).slice(0, 10)
+      : undefined,
+  };
+}
+
 function mapSchoolRow(r: Record<string, unknown>): SchoolTenant {
+  const ownersRaw = Array.isArray(r.owners) ? (r.owners as Record<string, unknown>[]) : [];
   return {
     id: String(r.id),
     name: String(r.name || ''),
+    logoUrl: r.logo_url ? String(r.logo_url) : undefined,
     city: String(r.city || ''),
     address: r.address ? String(r.address) : '',
     plan: (r.plan as SubscriptionPlanTier) || 'Basic',
@@ -193,6 +239,17 @@ function mapSchoolRow(r: Record<string, unknown>): SchoolTenant {
     maxTeachers: Number(r.max_teachers || 15),
     maxStaff: Number(r.max_staff || 10),
     maxUsers: Number(r.max_users || 5),
+    monthlyStudentLimit:
+      r.monthly_student_limit !== undefined ? Number(r.monthly_student_limit) : undefined,
+    monthlyStudentsAdded:
+      r.monthly_students_added !== undefined ? Number(r.monthly_students_added) : undefined,
+    maxAdditionalOwners:
+      r.max_additional_owners !== undefined ? Number(r.max_additional_owners) : 5,
+    remainingDays:
+      r.remaining_days !== undefined ? Number(r.remaining_days) : undefined,
+    createdAt: r.created_at ? String(r.created_at).slice(0, 10) : undefined,
+    owners: ownersRaw.map(mapSchoolOwnerRow),
+    rejectionReason: r.rejection_reason ? String(r.rejection_reason) : null,
     status: (r.status as SchoolStatus) || 'Active',
     subscriptionStatus: (r.subscription_status as SchoolTenant['subscriptionStatus']) || 'active',
     adminName: String(r.admin_name || ''),
@@ -202,6 +259,85 @@ function mapSchoolRow(r: Record<string, unknown>): SchoolTenant {
     subscriptionStart: String(r.subscription_start || getTodayISO()).slice(0, 10),
     subscriptionEnd: String(r.subscription_end || addMonthsToISO(getTodayISO(), 1)).slice(0, 10),
     paymentStatus: (r.payment_status as SchoolTenant['paymentStatus']) || 'Paid',
+  };
+}
+
+function mapNotificationInboxRow(r: Record<string, unknown>): NotificationInboxItem {
+  return {
+    id: String(r.id),
+    schoolId: r.school_id ? String(r.school_id) : null,
+    recipientUserId: String(r.recipient_user_id || ''),
+    recipientRole: String(r.recipient_role || ''),
+    type: String(r.type || 'general'),
+    title: String(r.title || ''),
+    message: String(r.message || ''),
+    priority: (r.priority as NotificationInboxItem['priority']) || 'Normal',
+    metadata:
+      r.metadata && typeof r.metadata === 'object'
+        ? (r.metadata as Record<string, unknown>)
+        : undefined,
+    isRead: Boolean(r.is_read),
+    readAt: r.read_at ? String(r.read_at) : null,
+    createdAt: String(r.created_at || new Date().toISOString()),
+  };
+}
+
+function mapSubscriptionPlanRow(r: Record<string, unknown>): SubscriptionPlanConfig {
+  return {
+    id: String(r.id),
+    slug: String(r.slug || ''),
+    name: String(r.name || ''),
+    description: r.description ? String(r.description) : undefined,
+    monthlyStudentLimit: Number(r.monthly_student_limit ?? r.monthlyStudentLimit ?? 100),
+    maxStudents: Number(r.max_students ?? r.maxStudents ?? 1000),
+    maxTeachers: Number(r.max_teachers ?? r.maxTeachers ?? 15),
+    maxStaff: Number(r.max_staff ?? r.maxStaff ?? 10),
+    maxAdditionalOwners: Number(r.max_additional_owners ?? r.maxAdditionalOwners ?? 5),
+    monthlyPricePKR: Number(r.monthly_price_pkr ?? r.monthlyPricePKR ?? 1999),
+    yearlyPricePKR: Number(r.yearly_price_pkr ?? r.yearlyPricePKR ?? 21589),
+    features:
+      r.features && typeof r.features === 'object'
+        ? (r.features as Record<string, boolean>)
+        : {},
+    isActive: r.is_active !== false && r.isActive !== false,
+    isCustom: Boolean(r.is_custom ?? r.isCustom ?? false),
+    sortOrder: Number(r.sort_order ?? r.sortOrder ?? 0),
+  };
+}
+
+function mapSubscriptionHistoryRow(r: Record<string, unknown>): SubscriptionHistoryEntry {
+  return {
+    id: String(r.id),
+    schoolId: String(r.school_id || ''),
+    action: String(r.action || ''),
+    previousStatus: r.previous_status ? String(r.previous_status) : null,
+    newStatus: r.new_status ? String(r.new_status) : null,
+    previousPlan: r.previous_plan ? String(r.previous_plan) : null,
+    newPlan: r.new_plan ? String(r.new_plan) : null,
+    previousExpiry: r.previous_expiry ? String(r.previous_expiry).slice(0, 10) : null,
+    newExpiry: r.new_expiry ? String(r.new_expiry).slice(0, 10) : null,
+    daysDelta: r.days_delta !== null && r.days_delta !== undefined ? Number(r.days_delta) : null,
+    actorName: r.actor_name ? String(r.actor_name) : null,
+    actorEmail: r.actor_email ? String(r.actor_email) : null,
+    reason: r.reason ? String(r.reason) : null,
+    createdAt: String(r.created_at || ''),
+  };
+}
+
+function mapFeePaymentRow(r: Record<string, unknown>): FeePaymentEntry {
+  return {
+    id: String(r.id),
+    schoolId: String(r.school_id || ''),
+    feeRecordId: String(r.fee_record_id || ''),
+    studentId: String(r.student_id || ''),
+    amountPKR: Number(r.amount_pkr ?? r.amountPKR ?? 0),
+    paymentMethod:
+      ((r.payment_method || r.paymentMethod) as FeePaymentEntry['paymentMethod']) || 'Cash',
+    referenceNo: r.reference_no ? String(r.reference_no) : null,
+    notes: r.notes ? String(r.notes) : null,
+    recordedByName: r.recorded_by_name ? String(r.recorded_by_name) : null,
+    paymentDate: String(r.payment_date || getTodayISO()).slice(0, 10),
+    createdAt: String(r.created_at || ''),
   };
 }
 
@@ -261,6 +397,12 @@ function mapMembershipToAccount(r: Record<string, unknown>): PortalAccount {
     designation: String(r.designation || r.role_name || ''),
     schoolId: r.school_id ? String(r.school_id) : null,
     status: r.status === 'Suspended' ? 'Suspended' : 'Active',
+    isPrimaryOwner: Boolean(r.is_primary_owner ?? r.isPrimaryOwner ?? false),
+    ownerAccessLevel: r.owner_access_level
+      ? String(r.owner_access_level)
+      : r.ownerAccessLevel
+      ? String(r.ownerAccessLevel)
+      : undefined,
     permissions: Array.isArray(r.permissions) ? (r.permissions as SchoolPermissionKey[]) : [],
     assignedClasses: Array.isArray(r.assigned_classes) ? (r.assigned_classes as string[]) : [],
     linkedStudentIds: Array.isArray(r.linked_student_ids) ? (r.linked_student_ids as string[]) : [],
@@ -273,6 +415,7 @@ function mapStudentRow(r: Record<string, unknown>): StudentRecord {
   return {
     id: String(r.id),
     schoolId: String(r.school_id),
+    userId: r.user_id ? String(r.user_id) : null,
     admissionNo: String(r.admission_no || ''),
     registrationNo: r.registration_no ? String(r.registration_no) : undefined,
     name: String(r.name || ''),
@@ -284,6 +427,7 @@ function mapStudentRow(r: Record<string, unknown>): StudentRecord {
     guardianName: String(r.guardian_name || ''),
     guardianRelation: r.guardian_relation ? String(r.guardian_relation) : 'Father',
     guardianEmail: r.guardian_email ? String(r.guardian_email) : undefined,
+    studentEmail: r.student_email ? String(r.student_email) : undefined,
     phone: String(r.phone || ''),
     emergencyPhone: r.emergency_phone ? String(r.emergency_phone) : undefined,
     address: r.address ? String(r.address) : '',
@@ -651,7 +795,15 @@ export interface PlatformStoreContextValue extends PlatformState {
   manageSchoolSubscription: (
     id: string,
     action: SubscriptionAdminAction,
-    durationDays?: number,
+    optionsOrDurationDays?:
+      | number
+      | {
+          durationDays?: number;
+          deltaDays?: number;
+          expiryDate?: string;
+          markPaid?: boolean;
+          reason?: string;
+        },
     markPaid?: boolean
   ) => Promise<void>;
   renewSchoolSubscription: (
@@ -668,10 +820,22 @@ export interface PlatformStoreContextValue extends PlatformState {
       maxTeachers?: number;
       maxStaff?: number;
       maxUsers?: number;
+      monthlyStudentLimit?: number;
+      maxAdditionalOwners?: number;
       monthlyFeePKR?: number;
     }
   ) => Promise<void>;
   deleteSchool: (id: string) => Promise<void>;
+  createSubscriptionPlan: (
+    payload: Omit<SubscriptionPlanConfig, 'id'>
+  ) => Promise<SubscriptionPlanConfig>;
+  updateSubscriptionPlan: (
+    id: string,
+    updates: Partial<SubscriptionPlanConfig>
+  ) => Promise<SubscriptionPlanConfig>;
+  deleteSubscriptionPlan: (id: string) => Promise<void>;
+  fetchSubscriptionHistory: (schoolId: string) => Promise<SubscriptionHistoryEntry[]>;
+  runExpiryReminders: () => Promise<{ checkedSchools: number; remindersSent: number }>;
 
   // Accounts & Access Provisioning
   addAccount: (
@@ -761,7 +925,23 @@ export interface PlatformStoreContextValue extends PlatformState {
   ) => void;
   deleteFeeStructure: (id: string) => void;
   addFeeRecord: (fee: Omit<FeeRecord, 'id'>) => FeeRecord;
+  updateFeeRecord: (
+    id: string,
+    updates: Partial<Pick<FeeRecord, 'totalFee' | 'discountPKR' | 'lateFinePKR' | 'paymentMethod' | 'month'>>
+  ) => Promise<FeeRecord>;
   markFeePaid: (id: string) => void;
+  recordPartialFeePayment: (
+    feeId: string,
+    payload: {
+      amountPKR: number;
+      paymentMethod?: 'Cash' | 'Bank Transfer' | 'Online';
+      referenceNo?: string;
+      notes?: string;
+      paymentDate?: string;
+      idempotencyKey?: string;
+    }
+  ) => Promise<{ feeRecord: FeeRecord; payment: FeePaymentEntry }>;
+  fetchFeePayments: (feeId: string) => Promise<FeePaymentEntry[]>;
   addIncome: (income: Omit<IncomeRecord, 'id'>) => IncomeRecord;
   deleteIncome: (id: string) => void;
   addExpense: (expense: Omit<ExpenseRecord, 'id'>) => ExpenseRecord;
@@ -789,6 +969,9 @@ export interface PlatformStoreContextValue extends PlatformState {
   addAnnouncement: (notice: Omit<SchoolAnnouncement, 'id'>) => SchoolAnnouncement;
   toggleAnnouncementPin: (id: string) => void;
   deleteAnnouncement: (id: string) => void;
+  refreshInboxNotifications: (targetSchoolId?: string | null) => Promise<void>;
+  markInboxNotificationRead: (id: string) => Promise<void>;
+  markAllInboxNotificationsRead: () => Promise<void>;
   dismissNotification: (id: string) => void;
   clearAllNotifications: (ids: string[]) => void;
 
@@ -878,10 +1061,35 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
+  const lastLoadedSchoolIdRef = useRef<string | null>(null);
+
+  const refreshInboxNotifications = useCallback(
+    async (overrideSchoolId?: string | null) => {
+      if (!isAuthenticated) return;
+      const sid = overrideSchoolId !== undefined ? overrideSchoolId : activeSchoolId;
+      try {
+        const res = await apiClient.get<{
+          items: Record<string, unknown>[];
+          unreadCount: number;
+        }>('/notifications/inbox', { schoolId: sid });
+        const mapped = (res.data?.items || []).map(mapNotificationInboxRow);
+        setState((prev) => ({
+          ...prev,
+          inboxNotifications: mapped,
+          unreadNotificationsCount: Number(res.data?.unreadCount ?? mapped.filter((n) => !n.isRead).length),
+        }));
+      } catch {
+        // Non-blocking notification inbox fetch
+      }
+    },
+    [isAuthenticated, activeSchoolId]
+  );
+
   // Hydrate authenticated platform / school workspace strictly from Supabase
   const refreshWorkspace = useCallback(
     async (overrideSchoolId?: string | null) => {
       if (!isAuthenticated) {
+        lastLoadedSchoolIdRef.current = null;
         setState((prev) => ({
           ...getEmptyState(),
           clientReviews: prev.clientReviews,
@@ -891,19 +1099,59 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
+      const targetSid = overrideSchoolId !== undefined ? overrideSchoolId : activeSchoolId;
+      // Immediately clear previous tenant's school-scoped slices when switching schools
+      if (targetSid !== lastLoadedSchoolIdRef.current) {
+        lastLoadedSchoolIdRef.current = targetSid ?? null;
+        setState((prev) => ({
+          ...prev,
+          quotaUsage: null,
+          seatSummary: null,
+          sessions: [],
+          classes: [],
+          subjects: [],
+          students: [],
+          teachers: [],
+          staffMembers: [],
+          attendance: {},
+          attendanceHistory: [],
+          staffAttendance: {},
+          feeStructures: [],
+          fees: [],
+          incomes: [],
+          expenses: [],
+          examSchedules: [],
+          exams: [],
+          timetable: [],
+          announcements: [],
+          inboxNotifications: [],
+          unreadNotificationsCount: 0,
+        }));
+      }
+
       setIsLoadingData(true);
       setSyncError(null);
       try {
-        const targetSid = overrideSchoolId !== undefined ? overrideSchoolId : activeSchoolId;
-        const [loginHistRes, companyRes] = await Promise.all([
+        const [loginHistRes, companyRes, inboxRes] = await Promise.all([
           apiClient.get<Record<string, unknown>[]>('/auth/login-history').catch(() => ({ data: [] })),
           apiClient.get<DevNixCompanyProfile | null>('/settings/company-profile').catch(() => ({ data: null })),
+          apiClient
+            .get<{ items: Record<string, unknown>[]; unreadCount: number }>('/notifications/inbox', {
+              schoolId: targetSid,
+            })
+            .catch(() => ({ data: { items: [], unreadCount: 0 } })),
         ]);
+
+        const inboxItems = (inboxRes.data?.items || []).map(mapNotificationInboxRow);
+        const unreadCount = Number(
+          inboxRes.data?.unreadCount ?? inboxItems.filter((n) => !n.isRead).length
+        );
 
         if (isSuperAdmin) {
           const [summaryRes, cmsAdminRes] = await Promise.all([
             apiClient.get<{
               schools: Record<string, unknown>[];
+              plans?: Record<string, unknown>[];
               brandings: Record<string, unknown>[];
               invoices: Record<string, unknown>[];
               demoEnquiries: Record<string, unknown>[];
@@ -928,12 +1176,17 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
           setState((prev) => ({
             ...prev,
             schools: (summaryRes.data.schools || []).map(mapSchoolRow),
+            subscriptionPlans: Array.isArray(summaryRes.data.plans)
+              ? summaryRes.data.plans.map(mapSubscriptionPlanRow)
+              : prev.subscriptionPlans,
             brandings: { ...prev.brandings, ...brandingMap },
             invoices: (summaryRes.data.invoices || []).map(mapInvoiceRow),
             demoEnquiries: (summaryRes.data.demoEnquiries || []).map(mapEnquiryRow),
             activityLogs: (summaryRes.data.auditLogs || []).map(mapAuditRow),
             accounts: (summaryRes.data.memberships || []).map(mapMembershipToAccount),
             backups: (summaryRes.data.backups || []).map(mapBackupRow),
+            inboxNotifications: inboxItems,
+            unreadNotificationsCount: unreadCount,
             loginHistory: (loginHistRes.data || []).map(mapLoginHistoryRow),
             companyProfile: companyRes.data
               ? { ...INITIAL_COMPANY_PROFILE, ...companyRes.data }
@@ -952,6 +1205,8 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         if (targetSid) {
           const wsRes = await apiClient.get<{
             school: Record<string, unknown> | null;
+            quotaUsage?: SchoolQuotaUsage | null;
+            subscriptionAccessMode?: SchoolAccessMode;
             branding: Record<string, unknown> | null;
             sessions: Record<string, unknown>[];
             classes: Record<string, unknown>[];
@@ -1006,6 +1261,8 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
             return {
               ...prev,
               schools: nextSchools,
+              quotaUsage: d.quotaUsage ?? prev.quotaUsage,
+              subscriptionAccessMode: d.subscriptionAccessMode || (d.quotaUsage?.isExpiredReadOnly ? 'read_only_expired' : 'active'),
               brandings: nextBrandings,
               sessions: (d.sessions || []).map(mapSessionRow),
               classes: (d.classes || []).map(mapClassRow),
@@ -1024,6 +1281,8 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
               exams: (d.exams || []).map(mapExamResultRow),
               timetable: (d.timetable || []).map(mapTimetableRow),
               announcements: (d.announcements || []).map(mapAnnouncementRow),
+              inboxNotifications: inboxItems,
+              unreadNotificationsCount: unreadCount,
               dismissedNotifications: Array.isArray(d.dismissedNotifications)
                 ? d.dismissedNotifications.map(String)
                 : prev.dismissedNotifications,
@@ -1042,6 +1301,8 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
             .catch(() => ({ data: { dismissedIds: [] } }));
           setState((prev) => ({
             ...prev,
+            inboxNotifications: inboxItems,
+            unreadNotificationsCount: unreadCount,
             dismissedNotifications: dismissedRes.data?.dismissedIds || [],
           }));
         }
@@ -1285,17 +1546,32 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   const manageSchoolSubscription = async (
     id: string,
     action: SubscriptionAdminAction,
-    durationDays?: number,
+    optionsOrDurationDays?:
+      | number
+      | {
+          durationDays?: number;
+          deltaDays?: number;
+          expiryDate?: string;
+          markPaid?: boolean;
+          reason?: string;
+        },
     markPaid?: boolean
   ) => {
     await runSchoolOperation(id, async () => {
       try {
+        const opts =
+          typeof optionsOrDurationDays === 'object' && optionsOrDurationDays !== null
+            ? optionsOrDurationDays
+            : { durationDays: optionsOrDurationDays, markPaid };
         const response = await apiClient.post<Record<string, unknown>>(
           `/schools/${id}/subscription`,
           {
             action,
-            durationDays,
-            ...(markPaid !== undefined ? { markPaid } : {}),
+            ...(opts.durationDays !== undefined ? { durationDays: opts.durationDays } : {}),
+            ...(opts.deltaDays !== undefined ? { deltaDays: opts.deltaDays } : {}),
+            ...(opts.expiryDate ? { expiryDate: opts.expiryDate } : {}),
+            ...(opts.markPaid !== undefined ? { markPaid: opts.markPaid } : {}),
+            ...(opts.reason ? { reason: opts.reason } : {}),
           }
         );
         replaceSchoolFromResponse(response.data);
@@ -1338,6 +1614,8 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       maxTeachers?: number;
       maxStaff?: number;
       maxUsers?: number;
+      monthlyStudentLimit?: number;
+      maxAdditionalOwners?: number;
       monthlyFeePKR?: number;
     }
   ): Promise<void> => {
@@ -1351,6 +1629,12 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
           maxTeachers: customOverrides?.maxTeachers ?? catalog.maxTeachers,
           maxStaff: customOverrides?.maxStaff ?? catalog.maxStaff,
           maxUsers: customOverrides?.maxUsers ?? catalog.maxUsers,
+          ...(customOverrides?.monthlyStudentLimit !== undefined
+            ? { monthlyStudentLimit: customOverrides.monthlyStudentLimit }
+            : {}),
+          ...(customOverrides?.maxAdditionalOwners !== undefined
+            ? { maxAdditionalOwners: customOverrides.maxAdditionalOwners }
+            : {}),
           monthlyFeePKR: customOverrides?.monthlyFeePKR ?? catalog.monthlyPKR,
         });
         replaceSchoolFromResponse(response.data);
@@ -1360,6 +1644,54 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         throw err;
       }
     });
+  };
+
+  const createSubscriptionPlan = async (
+    payload: Omit<SubscriptionPlanConfig, 'id'>
+  ): Promise<SubscriptionPlanConfig> => {
+    const res = await apiClient.post<Record<string, unknown>>('/schools/plans', payload);
+    const created = mapSubscriptionPlanRow(res.data);
+    setState((prev) => ({
+      ...prev,
+      subscriptionPlans: [...prev.subscriptionPlans, created],
+    }));
+    return created;
+  };
+
+  const updateSubscriptionPlan = async (
+    id: string,
+    updates: Partial<SubscriptionPlanConfig>
+  ): Promise<SubscriptionPlanConfig> => {
+    const res = await apiClient.patch<Record<string, unknown>>(`/schools/plans/${id}`, updates);
+    const saved = mapSubscriptionPlanRow(res.data);
+    setState((prev) => ({
+      ...prev,
+      subscriptionPlans: prev.subscriptionPlans.map((p) => (p.id === id ? saved : p)),
+    }));
+    return saved;
+  };
+
+  const deleteSubscriptionPlan = async (id: string): Promise<void> => {
+    await apiClient.delete(`/schools/plans/${id}`);
+    setState((prev) => ({
+      ...prev,
+      subscriptionPlans: prev.subscriptionPlans.filter((p) => p.id !== id),
+    }));
+  };
+
+  const fetchSubscriptionHistory = async (schoolId: string): Promise<SubscriptionHistoryEntry[]> => {
+    const res = await apiClient.get<Record<string, unknown>[]>(
+      `/schools/${schoolId}/subscription-history`
+    );
+    return (res.data || []).map(mapSubscriptionHistoryRow);
+  };
+
+  const runExpiryReminders = async () => {
+    const res = await apiClient.post<{ checkedSchools: number; remindersSent: number }>(
+      '/notifications/run-expiry-reminders',
+      {}
+    );
+    return res.data;
   };
 
   const deleteSchool = async (id: string): Promise<void> => {
@@ -1430,6 +1762,7 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
           permissions: account.permissions,
           assignedClasses: account.assignedClasses,
           linkedStudentIds: account.linkedStudentIds || [],
+          ownerAccessLevel: account.ownerAccessLevel,
         },
         { schoolId: account.schoolId }
       );
@@ -1478,6 +1811,7 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
           permissions: updates.permissions,
           assignedClasses: updates.assignedClasses,
           linkedStudentIds: updates.linkedStudentIds,
+          ownerAccessLevel: updates.ownerAccessLevel,
           status: updates.status,
           password: updates.password && updates.password.length >= 8 ? updates.password : undefined,
           sendCredentialsEmail: updates.sendCredentialsEmail,
@@ -1787,11 +2121,22 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
           incomes: createdIncome ? [createdIncome, ...prev.incomes] : prev.incomes,
         }));
 
-        if (data.parentAccountCreated || student.guardianEmail) {
+        if (
+          data.parentAccountCreated ||
+          data.studentAccountCreated ||
+          student.guardianEmail ||
+          student.studentEmail
+        ) {
           void refreshWorkspace(student.schoolId);
         }
       })
-      .catch(reportError);
+      .catch((err) => {
+        setState((prev) => ({
+          ...prev,
+          students: prev.students.filter((s) => s.id !== tempId),
+        }));
+        reportError(err);
+      });
     return item;
   };
 
@@ -1804,11 +2149,24 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     void apiClient
       .patch(`/students/${id}`, updates, { schoolId: target?.schoolId ?? activeSchoolId })
       .then(() => {
-        if (updates.guardianEmail || updates.portalPassword) {
+        if (
+          updates.guardianEmail ||
+          updates.portalPassword ||
+          updates.studentEmail ||
+          updates.studentPortalPassword
+        ) {
           void refreshWorkspace(target?.schoolId ?? activeSchoolId);
         }
       })
-      .catch(reportError);
+      .catch((err) => {
+        if (target) {
+          setState((prev) => ({
+            ...prev,
+            students: prev.students.map((s) => (s.id === id ? target : s)),
+          }));
+        }
+        reportError(err);
+      });
   };
 
   const approveStudentAdmission = (id: string) => {
@@ -2126,6 +2484,66 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     return item;
   };
 
+  const updateFeeRecord = async (
+    id: string,
+    updates: Partial<Pick<FeeRecord, 'totalFee' | 'discountPKR' | 'lateFinePKR' | 'paymentMethod' | 'month'>>
+  ): Promise<FeeRecord> => {
+    const target = state.fees.find((f) => f.id === id);
+    const res = await apiClient.patch<Record<string, unknown>>(`/fees/${id}`, updates, {
+      schoolId: target?.schoolId ?? activeSchoolId,
+    });
+    const saved = mapFeeRow(res.data);
+    setState((prev) => ({
+      ...prev,
+      fees: prev.fees.map((f) => (f.id === id ? saved : f)),
+      students: prev.students.map((s) =>
+        s.id === saved.studentId ? { ...s, feeStatus: saved.status } : s
+      ),
+    }));
+    return saved;
+  };
+
+  const recordPartialFeePayment = async (
+    feeId: string,
+    payload: {
+      amountPKR: number;
+      paymentMethod?: 'Cash' | 'Bank Transfer' | 'Online';
+      referenceNo?: string;
+      notes?: string;
+      paymentDate?: string;
+      idempotencyKey?: string;
+    }
+  ): Promise<{ feeRecord: FeeRecord; payment: FeePaymentEntry }> => {
+    const target = state.fees.find((f) => f.id === feeId);
+    const res = await apiClient.post<{
+      feeRecord: Record<string, unknown>;
+      payment: Record<string, unknown>;
+      syncedIncome?: Record<string, unknown> | null;
+    }>(`/fees/${feeId}/payments`, payload, {
+      schoolId: target?.schoolId ?? activeSchoolId,
+    });
+    const savedFee = mapFeeRow(res.data.feeRecord);
+    const savedPayment = mapFeePaymentRow(res.data.payment);
+    const syncedIncome = res.data.syncedIncome ? mapIncomeRow(res.data.syncedIncome) : null;
+    setState((prev) => ({
+      ...prev,
+      fees: prev.fees.map((f) => (f.id === feeId ? savedFee : f)),
+      incomes: syncedIncome ? [syncedIncome, ...prev.incomes] : prev.incomes,
+      students: prev.students.map((s) =>
+        s.id === savedFee.studentId ? { ...s, feeStatus: savedFee.status } : s
+      ),
+    }));
+    return { feeRecord: savedFee, payment: savedPayment };
+  };
+
+  const fetchFeePayments = async (feeId: string): Promise<FeePaymentEntry[]> => {
+    const target = state.fees.find((f) => f.id === feeId);
+    const res = await apiClient.get<Record<string, unknown>[]>(`/fees/${feeId}/payments`, {
+      schoolId: target?.schoolId ?? activeSchoolId,
+    });
+    return (res.data || []).map(mapFeePaymentRow);
+  };
+
   const markFeePaid = (id: string) => {
     const target = state.fees.find((f) => f.id === id);
     if (!target) return;
@@ -2388,6 +2806,33 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     void apiClient.delete(`/notifications/${id}`).catch(reportError);
   };
 
+  const markInboxNotificationRead = async (id: string) => {
+    setState((prev) => {
+      const nextItems = prev.inboxNotifications.map((n) =>
+        n.id === id ? { ...n, isRead: true, readAt: new Date().toISOString() } : n
+      );
+      return {
+        ...prev,
+        inboxNotifications: nextItems,
+        unreadNotificationsCount: nextItems.filter((n) => !n.isRead).length,
+      };
+    });
+    await apiClient.patch(`/notifications/inbox/${id}/read`, {}).catch(() => {});
+  };
+
+  const markAllInboxNotificationsRead = async () => {
+    setState((prev) => ({
+      ...prev,
+      inboxNotifications: prev.inboxNotifications.map((n) => ({
+        ...n,
+        isRead: true,
+        readAt: n.readAt || new Date().toISOString(),
+      })),
+      unreadNotificationsCount: 0,
+    }));
+    await apiClient.post('/notifications/inbox/read-all', {}).catch(() => {});
+  };
+
   const dismissNotification = (id: string) => {
     setState((prev) => {
       if (prev.dismissedNotifications.includes(id)) return prev;
@@ -2483,6 +2928,11 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     renewSchoolSubscription,
     changeSchoolPlan,
     deleteSchool,
+    createSubscriptionPlan,
+    updateSubscriptionPlan,
+    deleteSubscriptionPlan,
+    fetchSubscriptionHistory,
+    runExpiryReminders,
     addAccount,
     updateAccount,
     toggleAccountStatus,
@@ -2520,7 +2970,10 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     updateFeeStructure,
     deleteFeeStructure,
     addFeeRecord,
+    updateFeeRecord,
     markFeePaid,
+    recordPartialFeePayment,
+    fetchFeePayments,
     addIncome,
     deleteIncome,
     addExpense,
@@ -2536,6 +2989,9 @@ export const PlatformStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     addAnnouncement,
     toggleAnnouncementPin,
     deleteAnnouncement,
+    refreshInboxNotifications,
+    markInboxNotificationRead,
+    markAllInboxNotificationsRead,
     dismissNotification,
     clearAllNotifications,
     logActivity,
