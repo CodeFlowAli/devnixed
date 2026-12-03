@@ -1,0 +1,6 @@
+{
+  "name": "DevNixEdu — Smart School Management Software",
+  "description": "A complete multi-school SaaS management platform developed by DevNix Pro to manage students, teachers, attendance, fee collection, examinations, and academic records.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,256 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-navy: #12151C;
+  --color-navy-soft: #1A1F2B;
+  --color-navy-elevated: #222838;
+  --color-brand: #0077F5;
+  --color-brand-hover: #0065D1;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #F6F8FC;
+  --color-surface-muted: #EEF2F8;
+
+  --font-display: "Outfit", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    color: #12151C;
+    background-color: #FFFFFF;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.dark {
+    color: #FFFFFF;
+    background-color: #0D1016;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+
+  p {
+    line-height: 1.7;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural dark grid with refined ambient blue depth */
+.bg-navy-grid {
+  background-color: #12151C;
+  background-image:
+    radial-gradient(circle at 82% 16%, rgba(0, 119, 245, 0.18), transparent 46%),
+    radial-gradient(circle at 14% 84%, rgba(0, 119, 245, 0.09), transparent 42%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
+}
+
+/* Adaptive Hero Surface: crisp architectural light in Light Mode, flagship Navy grid in Dark Mode */
+.bg-hero-surface {
+  background-color: #F7FAFF;
+  background-image:
+    radial-gradient(circle at 82% 16%, rgba(0, 119, 245, 0.1), transparent 48%),
+    radial-gradient(circle at 14% 84%, rgba(0, 119, 245, 0.05), transparent 44%),
+    linear-gradient(to right, rgba(18, 21, 28, 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(18, 21, 28, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
+}
+
+.dark .bg-hero-surface {
+  background-color: #12151C;
+  background-image:
+    radial-gradient(circle at 82% 16%, rgba(0, 119, 245, 0.18), transparent 46%),
+    radial-gradient(circle at 14% 84%, rgba(0, 119, 245, 0.09), transparent 42%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
+}
+
+/* Refined button light sheen on hover */
+.btn-sheen::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 60%;
+  height: 100%;
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 100%
+  );
+  transition: left 550ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.btn-sheen:hover::after {
+  left: 150%;
+}
+
+/* Clean SaaS card hover utility */
+.saas-card {
+  background-color: #FFFFFF;
+  border: 1px solid #E2E8F2;
+  box-shadow: 0 2px 10px -3px rgba(18, 21, 28, 0.05);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms ease;
+}
+
+.saas-card:hover {
+  border-color: rgba(0, 119, 245, 0.38);
+  box-shadow: 0 20px 44px -16px rgba(18, 21, 28, 0.12);
+  transform: translateY(-3px);
+}
+
+.dark .saas-card {
+  background-color: #1A1F2B;
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.4);
+}
+
+.dark .saas-card:hover {
+  border-color: rgba(0, 119, 245, 0.5);
+  box-shadow: 0 20px 44px -16px rgba(0, 0, 0, 0.55);
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(18, 21, 28, 0.18);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(18, 21, 28, 0.34);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* Smooth continuous horizontal client video review carousel */
+@keyframes client-review-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.review-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: client-review-marquee 42s linear infinite;
+  will-change: transform;
+}
+
+.review-marquee-track:hover,
+.review-marquee-track.is-paused {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .review-marquee-track {
+    animation: none;
+  }
+}
+
+/* Executive Printable PDF Document Isolation */
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #12151C !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .no-print,
+  .no-print * {
+    display: none !important;
+  }
+
+  #printable-document-sheet,
+  #printable-document-sheet * {
+    visibility: visible !important;
+  }
+
+  #printable-document-sheet {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .pvc-id-card {
+    width: 54mm !important;
+    min-width: 54mm !important;
+    max-width: 54mm !important;
+    height: 85.6mm !important;
+    min-height: 85.6mm !important;
+    max-height: 85.6mm !important;
+    box-sizing: border-box !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    overflow: hidden !important;
+  }
+
+  .pvc-card-pair {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    justify-content: center !important;
+    gap: 6mm !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    margin-bottom: 6mm !important;
+  }
+}
+
+

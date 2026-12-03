@@ -1,0 +1,6 @@
+{
+  "summary": "Comprehensive implementation plan for overhauling the DevNixEdu School ERP & DevNix Pro workspace: dynamic class management, class-wise fee structures with admission auto-billing and Free/Paid/Pending waivers, live income & expense sync, teacher-class linking, daily attendance with historical lookup, custom daily period timetables with break and dismissal timings, homework removal, exam dates & automated Gmail + bell notifications, shared Parent/Student portal logins with sibling switcher, My Account password management, class-grouped ID cards and certificates, School Profile with Logo + Stamp uploads and downloadable School Profile Card, upgraded DevNix Pro Hub, Super Admin-only Audit Logs, hidden Delete buttons and 5-seat Role Access cap in School Admin, dismissible notifications, and timeframe-filtered reports.",
+  "updatedAt": "2026-12-02T10:20:10.705096659Z",
+  "requestFeedback": true,
+  "userFacing": true
+}
